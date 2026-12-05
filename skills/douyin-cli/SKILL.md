@@ -16,7 +16,7 @@ The bundled script `scripts/douyin.py` wraps `f2` and prints clean JSON to `stdo
 
 ## Quick Commands
 
-Requires [`uv`](https://docs.astral.sh/uv/); `uv run` fetches Python and `f2` on first use.
+Requires [`uv`](https://docs.astral.sh/uv/); `uv run` fetches Python and `f2` on first use. If the shell reports `uv: command not found`, read [references/install.md](references/install.md).
 Call the script by its absolute path (`<skill-dir>` is the directory holding this SKILL.md) and stay in the user's working directory, so `-o ./downloads` lands in their project:
 
 ```bash

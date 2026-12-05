@@ -13,7 +13,8 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "douyin-cli" / "scripts" / "douyin.py"
+from conftest import SCRIPT
+
 PLACEHOLDER_CONFIG = 'douyin:\n  cookie: PASTE_YOUR_DOUYIN_COOKIE_HERE\n  languages: en_US\n'
 
 

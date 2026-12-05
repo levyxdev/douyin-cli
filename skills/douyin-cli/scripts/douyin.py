@@ -25,7 +25,7 @@ import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 import yaml
@@ -52,12 +52,12 @@ SUPPORTED_BROWSERS = (
 )
 
 
-def emit_json(payload: dict[str, Any], exit_code: int = 0) -> None:
+def emit_json(payload: dict[str, Any], exit_code: int = 0) -> NoReturn:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     sys.exit(exit_code)
 
 
-def emit_error(command: str, code: str, message: str, hint: str) -> None:
+def emit_error(command: str, code: str, message: str, hint: str) -> NoReturn:
     emit_json(
         {
             "ok": False,
@@ -129,22 +129,31 @@ def load_cookie_from_yaml(path: Path) -> str:
     return "" if cookie == COOKIE_PLACEHOLDER else cookie
 
 
-def resolve_cookie(
-    explicit_cookie: str | None,
-    config_path: str | None,
-    auto_browser: str | None,
-    f2_mods: dict[str, Any] | None = None,
-) -> tuple[str, str]:
+def read_browser_cookie(command: str, f2_mods: dict[str, Any], browser: str) -> str:
+    """Read douyin.com cookies from a local browser, or emit COOKIE_IMPORT_FAILED."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return str(f2_mods["get_cookie_from_browser"](browser, "douyin.com") or "").strip()
+    except Exception as exc:
+        emit_error(
+            command,
+            "COOKIE_IMPORT_FAILED",
+            f"Could not read Douyin cookies from {browser}: {exc}",
+            "Close the browser and retry, or configure conf.yaml as in references/cookie.md.",
+        )
+
+
+def resolve_cookie(command: str, args: argparse.Namespace, f2_mods: dict[str, Any]) -> tuple[str, str]:
     """Resolve cookie and return (cookie_value, source_label)."""
-    if explicit_cookie:
-        return explicit_cookie.strip(), "cli-flag"
+    if args.cookie:
+        return args.cookie.strip(), "cli-flag"
 
     env_cookie = os.environ.get("DOUYIN_COOKIE", "").strip()
     if env_cookie:
         return env_cookie, "env:DOUYIN_COOKIE"
 
-    if config_path:
-        p = Path(config_path).expanduser()
+    if args.config:
+        p = Path(args.config).expanduser()
         val = load_cookie_from_yaml(p)
         if val:
             return val, f"config:{p}"
@@ -154,11 +163,10 @@ def resolve_cookie(
         if val:
             return val, f"config:{p}"
 
-    if auto_browser and f2_mods is not None:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            cookie_val = f2_mods["get_cookie_from_browser"](auto_browser, "douyin.com")
-        if cookie_val:
-            return str(cookie_val).strip(), f"browser:{auto_browser}"
+    if args.auto_cookie:
+        val = read_browser_cookie(command, f2_mods, args.auto_cookie)
+        if val:
+            return val, f"browser:{args.auto_cookie}"
 
     return "", "none"
 
@@ -172,19 +180,6 @@ def import_f2_or_exit(command: str) -> dict[str, Any]:
             "DEPENDENCY_ERROR",
             f"Failed to import f2: {exc}",
             "Read references/install.md to install f2 with Python 3.10-3.13.",
-        )
-
-
-def resolve_cookie_or_exit(command: str, args: argparse.Namespace, f2_mods: dict[str, Any]) -> tuple[str, str]:
-    try:
-        return resolve_cookie(args.cookie, args.config, args.auto_cookie, f2_mods)
-    except Exception as exc:
-        # Only the --auto-cookie browser read can raise here.
-        emit_error(
-            command,
-            "COOKIE_IMPORT_FAILED",
-            f"Could not read Douyin cookies from {args.auto_cookie}: {exc}",
-            "Close the browser and retry, or configure conf.yaml as in references/cookie.md.",
         )
 
 
@@ -388,7 +383,8 @@ async def fetch_comments_data(
     }
 
 
-# Douyin's CDN serves images as webp/jpeg/heic and audio as mp3/m4a; name files after what arrived.
+# Name downloads after the format the CDN actually served (Douyin mixes jpeg/webp/heic images
+# and mp3/m4a audio); unknown types keep the caller's default extension.
 CONTENT_TYPE_EXTS = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
@@ -403,9 +399,13 @@ CONTENT_TYPE_EXTS = {
 }
 
 
-def _ext_for(content_type: str | None, default_ext: str) -> str:
+def _ext_for_content_type(content_type: str | None, default_ext: str) -> str:
     mime = (content_type or "").split(";")[0].strip().lower()
     return CONTENT_TYPE_EXTS.get(mime, default_ext)
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value]
 
 
 async def download_media(
@@ -428,7 +428,7 @@ async def download_media(
     }
 
     async with httpx.AsyncClient(headers=req_headers, follow_redirects=True, timeout=60.0) as client:
-        async def _save_url(urls: list[str], stem: str, default_ext: str, kind: str) -> bool:
+        async def _save_url(urls: list[str], stem: str, default_ext: str, kind: str) -> None:
             last_error = "no URL available"
             # Stream into a .part file so a broken transfer never leaves a
             # truncated file under the final name.
@@ -441,7 +441,7 @@ async def download_media(
                         if r.status_code != 200:
                             last_error = f"HTTP {r.status_code}"
                             continue
-                        dest = out_dir / f"{stem}{_ext_for(r.headers.get('content-type'), default_ext)}"
+                        dest = out_dir / f"{stem}{_ext_for_content_type(r.headers.get('content-type'), default_ext)}"
                         with part.open("wb") as f:
                             async for chunk in r.aiter_bytes(chunk_size=65536):
                                 f.write(chunk)
@@ -449,33 +449,27 @@ async def download_media(
                     saved["files"].append(
                         {"kind": kind, "path": str(dest.resolve()), "bytes": dest.stat().st_size}
                     )
-                    return True
+                    return
                 except Exception as exc:
                     part.unlink(missing_ok=True)
                     last_error = f"{type(exc).__name__}: {exc}"
                     continue
             saved["failed"].append({"kind": kind, "name": f"{stem}{default_ext}", "error": last_error})
-            return False
 
         if save_video:
             images = info["media"].get("images") or []
             video_urls = info["media"].get("video_urls") or []
             if images:
                 for idx, img_url in enumerate(images, start=1):
-                    url_list = img_url if isinstance(img_url, list) else [img_url]
-                    await _save_url(url_list, f"{aweme_id}_img_{idx:02d}", ".jpg", "image")
+                    await _save_url(_as_list(img_url), f"{aweme_id}_img_{idx:02d}", ".jpg", "image")
             elif video_urls:
                 await _save_url(video_urls, aweme_id, ".mp4", "video")
 
         if save_cover and info["media"].get("cover"):
-            cover_val = info["media"]["cover"]
-            cover_urls = cover_val if isinstance(cover_val, list) else [cover_val]
-            await _save_url(cover_urls, f"{aweme_id}_cover", ".jpg", "cover")
+            await _save_url(_as_list(info["media"]["cover"]), f"{aweme_id}_cover", ".jpg", "cover")
 
         if save_music and info["media"].get("music_url"):
-            music_val = info["media"]["music_url"]
-            music_urls = music_val if isinstance(music_val, list) else [music_val]
-            await _save_url(music_urls, f"{aweme_id}_music", ".mp3", "music")
+            await _save_url(_as_list(info["media"]["music_url"]), f"{aweme_id}_music", ".mp3", "music")
 
     if save_desc:
         desc_path = out_dir / f"{aweme_id}_desc.txt"
@@ -490,7 +484,7 @@ async def download_media(
 def cmd_doctor(args: argparse.Namespace) -> None:
     f2_mods = import_f2_or_exit("doctor")
     f2_version = getattr(f2_mods["f2"], "__version__", "unknown")
-    cookie_val, cookie_source = resolve_cookie_or_exit("doctor", args, f2_mods)
+    cookie_val, cookie_source = resolve_cookie("doctor", args, f2_mods)
     emit_json(
         {
             "ok": True,
@@ -525,17 +519,8 @@ def cmd_cookie_init(args: argparse.Namespace) -> None:
     cookie_val = ""
     source = "template"
     if args.browser:
-        try:
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                cookie_val = str(f2_mods["get_cookie_from_browser"](args.browser, "douyin.com") or "").strip()
-            source = f"browser:{args.browser}"
-        except Exception as exc:
-            emit_error(
-                "cookie-init",
-                "COOKIE_IMPORT_FAILED",
-                f"Could not read Douyin cookies from {args.browser}: {exc}",
-                "Close the browser and retry, or follow manual steps in references/cookie.md.",
-            )
+        cookie_val = read_browser_cookie("cookie-init", f2_mods, args.browser)
+        source = f"browser:{args.browser}"
         if not cookie_val:
             emit_error(
                 "cookie-init",
@@ -568,7 +553,7 @@ def cmd_cookie_init(args: argparse.Namespace) -> None:
 async def _run_async_command(args: argparse.Namespace) -> None:
     cmd = args.command
     f2_mods = import_f2_or_exit(cmd)
-    cookie_val, cookie_source = resolve_cookie_or_exit(cmd, args, f2_mods)
+    cookie_val, cookie_source = resolve_cookie(cmd, args, f2_mods)
     if not cookie_val:
         emit_error(
             cmd,

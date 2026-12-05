@@ -6,12 +6,13 @@ Douyin's web endpoints (especially video detail and comment list endpoints) enfo
 
 `scripts/douyin.py` resolves cookies in this priority order:
 
-1. `--cookie "<raw>"` CLI flag (one-off use only; avoid in shell history)
-2. `DOUYIN_COOKIE` environment variable
-3. `--config /path/to/conf.yaml`
-4. `~/.config/douyin-cli/conf.yaml` (default)
-5. `~/.f2/conf.yaml` (fallback if you already use `f2`)
-6. `--auto-cookie <browser>` (on-demand browser cookie read)
+1. `DOUYIN_COOKIE` environment variable
+2. `--config /path/to/conf.yaml`
+3. `~/.config/douyin-cli/conf.yaml` (default)
+4. `~/.f2/conf.yaml` (fallback if you already use `f2`)
+5. `--auto-cookie <browser>` (on-demand browser cookie read)
+
+The script reads the cookie itself, so the raw value stays out of every command an agent runs.
 
 ## Method 1: Import from a Local Browser (Recommended)
 
@@ -28,6 +29,8 @@ This writes `~/.config/douyin-cli/conf.yaml` with `0600` permissions and never p
 `COOKIE_IMPORT_FAILED` means the browser's cookie store was locked or the OS Keychain denied access: quit the browser completely and retry, or use Method 2. `COOKIE_NOT_FOUND` means that browser has no `douyin.com` session: log in first.
 
 ## Method 2: Manual Setup (`conf.yaml`)
+
+The user does these steps themselves; as the agent, show them the steps and wait for them to say it is done.
 
 1. Generate a template file:
    ```bash
@@ -50,6 +53,8 @@ This writes `~/.config/douyin-cli/conf.yaml` with `0600` permissions and never p
 
 ## Method 3: Environment Variable
 
+Also for the user to set in their own shell profile or terminal:
+
 ```bash
 export DOUYIN_COOKIE="..."
 uv run <skill-dir>/scripts/douyin.py doctor
@@ -61,6 +66,6 @@ Douyin web cookies expire periodically or when risk control triggers. Re-run `co
 
 ## Security Rules for Agents
 
-- Never ask the user to paste credentials into public issues, PRs, or committed files.
+- Keep raw cookie values out of chat, commands, issues, PRs, and committed files: the user enters them only into `conf.yaml` or their own `DOUYIN_COOKIE`.
 - Never print, echo, or summarize the contents of `conf.yaml` or `DOUYIN_COOKIE`.
 - Only verify presence via `uv run <skill-dir>/scripts/douyin.py doctor` (`cookie_configured: true`).

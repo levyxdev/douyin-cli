@@ -54,6 +54,8 @@ Or create a template and paste your cookie manually (the template never overwrit
 uv run "$DOUYIN" cookie-init
 ```
 
+For a one-off run at your own terminal you can also pass `--cookie "<raw cookie>"` before the subcommand. It lands in your shell history, so prefer `conf.yaml` or `DOUYIN_COOKIE`. The skill never has agents use this flag.
+
 ### 3. Read a Douyin Video & Comments
 
 ```bash

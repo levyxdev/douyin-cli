@@ -639,7 +639,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Read-only Douyin CLI wrapper around f2 with structured JSON output for AI agents.",
     )
     parser.add_argument("-c", "--config", help="Path to conf.yaml containing Douyin cookie.")
-    parser.add_argument("-k", "--cookie", help="Raw Douyin cookie string (prefer conf.yaml or DOUYIN_COOKIE).")
+    parser.add_argument("-k", "--cookie", help="Raw cookie for a one-off run typed by a person at a terminal (lands in shell history); agents use conf.yaml or DOUYIN_COOKIE.")
     parser.add_argument(
         "--auto-cookie",
         choices=SUPPORTED_BROWSERS,

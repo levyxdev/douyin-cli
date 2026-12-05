@@ -62,6 +62,8 @@ f2 dy --help
 
 ## Uninstall
 
+Uninstalling deletes the skill, `f2`, and the saved cookie for good. As the agent, list the steps below and run each one only after the user confirms it.
+
 1. Remove the skill (if installed via `npx skills`):
    ```bash
    npx skills remove douyin-cli

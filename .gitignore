@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Local secrets & outputs
+conf.yaml
+.env
+downloads/
+logs/
+
+# OS
+.DS_Store

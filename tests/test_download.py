@@ -1,0 +1,79 @@
+"""Seam 2: download_media against a local HTTP server standing in for Douyin's CDN."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Iterator
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "douyin-cli" / "scripts" / "douyin.py"
+_spec = importlib.util.spec_from_file_location("douyin", SCRIPT)
+douyin = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(douyin)
+
+# path -> (status, content type, body, declared Content-Length or None for the real length)
+ROUTES: dict[str, tuple[int, str, bytes, int | None]] = {
+    "/gone": (404, "text/plain", b"not found", None),
+    "/truncated": (200, "video/mp4", b"only part of a video", 100_000),
+    "/photo": (200, "image/webp", b"RIFF....WEBP", None),
+}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        status, ctype, body, declared = ROUTES[self.path]
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(declared if declared is not None else len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture(scope="module")
+def cdn() -> Iterator[str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def make_info(*, video_urls: list[str] | None = None, images: list | None = None) -> dict:
+    return {
+        "aweme_id": "7000000000000000001",
+        "desc": "",
+        "media": {"video_urls": video_urls or [], "images": images or [], "cover": "", "music_url": ""},
+    }
+
+
+def download(info: dict, out_dir: Path, **flags: bool) -> dict:
+    return asyncio.run(douyin.download_media(info, out_dir, {}, **flags))
+
+
+def test_a_video_that_cannot_be_fetched_is_reported_as_failed(cdn: str, tmp_path: Path) -> None:
+    result = download(make_info(video_urls=[f"{cdn}/gone"]), tmp_path)
+
+    assert result["files"] == []
+    assert [f["kind"] for f in result["failed"]] == ["video"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_download_cut_off_midway_leaves_no_partial_file(cdn: str, tmp_path: Path) -> None:
+    result = download(make_info(video_urls=[f"{cdn}/truncated"]), tmp_path)
+
+    assert result["files"] == []
+    assert [f["kind"] for f in result["failed"]] == ["video"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_gallery_image_is_named_after_the_format_the_cdn_sent(cdn: str, tmp_path: Path) -> None:
+    result = download(make_info(images=[f"{cdn}/photo"]), tmp_path)
+
+    assert [Path(f["path"]).name for f in result["files"]] == ["7000000000000000001_img_01.webp"]

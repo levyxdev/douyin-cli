@@ -22,42 +22,60 @@ npx skills add levyxdev/douyin-cli
 
 Compatible with Claude Code, Codex, Antigravity, Cursor, and other clients supported by `npx skills`.
 
-## Quick Start
+## Run the CLI
+
+The skill ships its CLI as one self-contained script; [`uv`](https://docs.astral.sh/uv/) is the only prerequisite. Pick whichever path fits:
+
+```bash
+# Installed as a skill (global install path shown; a project install lives in ./.agents/skills)
+DOUYIN=~/.agents/skills/douyin-cli/scripts/douyin.py
+
+# Or run straight from GitHub without installing anything
+DOUYIN=https://raw.githubusercontent.com/levyxdev/douyin-cli/main/skills/douyin-cli/scripts/douyin.py
+```
 
 ### 1. Verify environment
 
 ```bash
-uv run skills/douyin-cli/scripts/douyin.py doctor
+uv run "$DOUYIN" doctor
 ```
 
 ### 2. Configure Douyin Cookie
 
-Log in to `https://www.douyin.com` in your browser, close the browser, and import cookies into `~/.config/douyin-cli/conf.yaml` (`0600` permissions):
+Log in to `https://www.douyin.com` in your browser, close the browser, and import cookies into `~/.config/douyin-cli/conf.yaml` (`0600` permissions). Re-run it any time to refresh an expired cookie:
 
 ```bash
-uv run skills/douyin-cli/scripts/douyin.py cookie-init --browser chrome
+uv run "$DOUYIN" cookie-init --browser chrome
 ```
 
-Or create a template and paste your cookie manually:
+Or create a template and paste your cookie manually (the template never overwrites an existing config):
 
 ```bash
-uv run skills/douyin-cli/scripts/douyin.py cookie-init
+uv run "$DOUYIN" cookie-init
 ```
 
 ### 3. Read a Douyin Video & Comments
 
 ```bash
 # One-shot read: metadata + OCR + top 20 comments
-uv run skills/douyin-cli/scripts/douyin.py read "https://v.douyin.com/xxxx/" --comments 20
+uv run "$DOUYIN" read "https://v.douyin.com/xxxx/" --comments 20
 
 # Metadata only
-uv run skills/douyin-cli/scripts/douyin.py info "https://v.douyin.com/xxxx/"
+uv run "$DOUYIN" info "https://v.douyin.com/xxxx/"
 
 # Comments only
-uv run skills/douyin-cli/scripts/douyin.py comments "https://v.douyin.com/xxxx/" --limit 20
+uv run "$DOUYIN" comments "https://v.douyin.com/xxxx/" --limit 20
 
-# Download watermark-free video
-uv run skills/douyin-cli/scripts/douyin.py download "https://v.douyin.com/xxxx/" -o ./downloads
+# Download watermark-free video (unsaved items are listed under "failed")
+uv run "$DOUYIN" download "https://v.douyin.com/xxxx/" -o ./downloads
+```
+
+## Development
+
+Tests run offline against the CLI's JSON output and a local stand-in for Douyin's CDN:
+
+```bash
+uv run --no-project --python 3.12 --with pytest --with f2 pytest tests
 ```
 
 ## Repository Structure
@@ -66,6 +84,7 @@ uv run skills/douyin-cli/scripts/douyin.py download "https://v.douyin.com/xxxx/"
 douyin-cli/
 ├── README.md
 ├── LICENSE
+├── tests/                                # Offline tests (not shipped with the skill)
 └── skills/
     └── douyin-cli/
         ├── SKILL.md                      # Compact agent entry point & routing

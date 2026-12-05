@@ -16,24 +16,27 @@ The bundled script `scripts/douyin.py` wraps `f2` and prints clean JSON to `stdo
 
 ## Quick Commands
 
-Run from this skill's directory (or pass the resolved path to `scripts/douyin.py`):
+Requires [`uv`](https://docs.astral.sh/uv/); `uv run` fetches Python and `f2` on first use.
+Call the script by its absolute path (`<skill-dir>` is the directory holding this SKILL.md) and stay in the user's working directory, so `-o ./downloads` lands in their project:
 
 ```bash
 # 1. Check environment and cookie status
-uv run scripts/douyin.py doctor
+uv run <skill-dir>/scripts/douyin.py doctor
 
 # 2. One-shot read: metadata + OCR text + top 20 comments
-uv run scripts/douyin.py read "<douyin-url-or-share-text>" --comments 20
+uv run <skill-dir>/scripts/douyin.py read "<douyin-url-or-share-text>" --comments 20
 
 # 3. Metadata only (title/desc, hashtags, OCR, author, stats, media URLs)
-uv run scripts/douyin.py info "<douyin-url-or-share-text>"
+uv run <skill-dir>/scripts/douyin.py info "<douyin-url-or-share-text>"
 
 # 4. Comments only (supports pagination via --cursor and --limit)
-uv run scripts/douyin.py comments "<douyin-url-or-share-text>" --limit 20
+uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --limit 20
 
 # 5. Download watermark-free video / image gallery
-uv run scripts/douyin.py download "<douyin-url-or-share-text>" -o ./downloads
+uv run <skill-dir>/scripts/douyin.py download "<douyin-url-or-share-text>" -o ./downloads
 ```
+
+A download can partly succeed: report every entry in `data.download.failed` to the user alongside the saved `files`.
 
 ## Progressive Reference Routing
 
@@ -51,7 +54,7 @@ Load only the reference file needed for the current situation:
 All commands return JSON with `ok: true` or `ok: false`. When `ok: false`, follow `error.code`:
 
 - `DEPENDENCY_ERROR` -> Read [references/install.md](references/install.md).
-- `MISSING_COOKIE` / `COOKIE_NOT_FOUND` -> Read [references/cookie.md](references/cookie.md).
+- `MISSING_COOKIE` / `COOKIE_NOT_FOUND` / `COOKIE_IMPORT_FAILED` / `CONFIG_EXISTS` -> Read [references/cookie.md](references/cookie.md).
 - `AUTH_OR_BLOCKED` / `FETCH_FAILED` -> Stop retrying immediately; read [references/troubleshooting.md](references/troubleshooting.md).
 - `INVALID_URL` -> Ask the user for a valid Douyin share link, video URL, or numeric `aweme_id`.
 
@@ -59,5 +62,6 @@ All commands return JSON with `ok: true` or `ok: false`. When `ok: false`, follo
 
 - **Read-only only**: Never perform write actions (liking, commenting, following, uploading, messaging).
 - **Protect credentials**: Never echo, log, or print raw cookie values in responses, and never commit `conf.yaml` to git.
+- **Ask before reading a browser**: `cookie-init --browser` and `--auto-cookie` read the user's logged-in browser session and may raise an OS Keychain prompt. Get the user's go-ahead, naming the browser, before running either.
 - **No brute-force retries**: On `AUTH_OR_BLOCKED` or rate limits, stop and report the cause rather than looping requests.
 - **Keep CWD clean**: Always prefer `scripts/douyin.py` over raw `f2` when reading single posts, as `scripts/douyin.py` prevents `f2` from creating a `logs/` folder in the active workspace.

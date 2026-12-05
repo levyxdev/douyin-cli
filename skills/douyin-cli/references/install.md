@@ -10,10 +10,10 @@
 No manual virtual environment or `pip install` is required. Simply run:
 
 ```bash
-uv run scripts/douyin.py doctor
+uv run <skill-dir>/scripts/douyin.py doctor
 ```
 
-On the first run, `uv` downloads prebuilt wheels into its cache (~1–2 seconds) and prints a JSON health report:
+On the first run, `uv` downloads a compatible Python (if needed) and prebuilt wheels into its cache, which can take up to a minute; later runs reuse the cache. It prints a JSON health report:
 
 ```json
 {
@@ -51,9 +51,9 @@ f2 dy --help
 
 ## Upgrade
 
-- If using `uv run scripts/douyin.py`, pass `--upgrade` once to refresh cached packages:
+- If using `uv run <skill-dir>/scripts/douyin.py`, pass `--upgrade` once to refresh cached packages:
   ```bash
-  uv run --upgrade scripts/douyin.py doctor
+  uv run --upgrade <skill-dir>/scripts/douyin.py doctor
   ```
 - If you installed the standalone `f2` CLI:
   ```bash

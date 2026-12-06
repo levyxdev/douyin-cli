@@ -1,3 +1,7 @@
+## Git
+
+Every commit is pushed straight away: `git push` right after `git commit`, on the same branch.
+
 ## Agent skills
 
 ### Issue tracker

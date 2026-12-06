@@ -139,7 +139,8 @@ def read_browser_cookie(command: str, f2_mods: dict[str, Any], browser: str) -> 
             command,
             "COOKIE_IMPORT_FAILED",
             f"Could not read Douyin cookies from {browser}: {exc}",
-            "Close the browser and retry, or configure conf.yaml as in references/cookie.md.",
+            "From an agent's sandboxed shell the browser profile is unreadable: run this command in the "
+            "user's own terminal. Otherwise quit the browser and retry. See references/cookie.md.",
         )
 
 

@@ -17,16 +17,25 @@ The script reads the cookie itself, so the raw value stays out of every command 
 ## Method 1: Import from a Local Browser (Recommended)
 
 1. Make sure you are signed in to `https://www.douyin.com` in Chrome, Edge, Firefox, Safari, or Brave.
-2. Close the browser (some OS/browser combinations lock the cookie SQLite database while running).
-3. Run:
+2. Run, in the user's own terminal:
    ```bash
    uv run <skill-dir>/scripts/douyin.py cookie-init --browser chrome
    ```
    Supported browsers: `chrome`, `firefox`, `edge`, `opera`, `opera_gx`, `safari`, `chromium`, `brave`, `vivaldi`, `librewolf`.
 
-This writes `~/.config/douyin-cli/conf.yaml` with `0600` permissions and never prints the cookie value to `stdout`. Re-running it replaces the stored cookie, which is how you refresh one.
+This writes `~/.config/douyin-cli/conf.yaml` with `0600` permissions and never prints the cookie value to `stdout`. Re-running it replaces the stored cookie, which is how you refresh one. Chrome on macOS can stay open.
 
-`COOKIE_IMPORT_FAILED` means the browser's cookie store was locked or the OS Keychain denied access: quit the browser completely and retry, or use Method 2. `COOKIE_NOT_FOUND` means that browser has no `douyin.com` session: log in first.
+**Windows:** Chrome and Edge (127+, and for every cookie since 140) seal cookies with app-bound encryption that only the browser itself can unwrap, so `--browser chrome` / `--browser edge` fail even with the browser closed. Use `--browser firefox` when the user is signed in there, otherwise Method 2.
+
+**Agents:** a sandboxed agent shell cannot read the browser profile (`Unable to read database file`, `Operation not permitted`), so run this command where the user's own shell runs it, such as a terminal tab your harness can drive, and the OS Keychain prompt reaches the user there. With no such tool, give the user the command to run and wait for them to say it is done. Confirm with `doctor` from your own shell afterwards.
+
+`COOKIE_IMPORT_FAILED` has three causes, in order of likelihood:
+
+1. The command ran inside an agent sandbox: run it in the user's terminal as above.
+2. The OS Keychain prompt was denied: retry and click **Allow**.
+3. The browser locked its cookie database (seen on Windows and some Linux builds): quit the browser completely and retry. For Chrome or Edge on Windows, see the Windows note above instead.
+
+If all three fail, use Method 2. `COOKIE_NOT_FOUND` means that browser has no `douyin.com` session: log in first.
 
 ## Method 2: Manual Setup (`conf.yaml`)
 

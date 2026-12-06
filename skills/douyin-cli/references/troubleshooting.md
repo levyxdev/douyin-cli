@@ -6,7 +6,7 @@
 |---|---|---|
 | `DEPENDENCY_ERROR` | `f2` failed to import or incompatible Python version | Follow [install.md](install.md) and ensure Python 3.10–3.13 (`uv run` handles this automatically). |
 | `MISSING_COOKIE` | No cookie in CLI flags, `DOUYIN_COOKIE`, or `conf.yaml` | Follow [cookie.md](cookie.md) to run `cookie-init` or configure `conf.yaml`. |
-| `COOKIE_IMPORT_FAILED` | Browser cookie database is locked or OS Keychain denied access | Close the target browser completely and retry `cookie-init --browser <name>`, or use Method 2 (manual copy) in [cookie.md](cookie.md). |
+| `COOKIE_IMPORT_FAILED` | Agent sandbox blocks the browser profile, Keychain denied, or browser locked its database | Follow the `COOKIE_IMPORT_FAILED` causes in [cookie.md](cookie.md). |
 | `CONFIG_EXISTS` | `cookie-init` without `--browser` found a config already in place | Edit that file, or refresh it with `cookie-init --browser <name>`. The template never overwrites. |
 | `COOKIE_NOT_FOUND` | Browser has no `douyin.com` session | Log in to `https://www.douyin.com` in that browser first, then retry. |
 | `INVALID_URL` | Input has no recognizable Douyin link or numeric `aweme_id` | Ask the user for a full `v.douyin.com` / `douyin.com` URL or 19-digit `aweme_id`. |

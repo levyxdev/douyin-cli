@@ -37,7 +37,7 @@ Media URLs are watermark-free and expire within hours; use `download` rather tha
 uv run <skill-dir>/scripts/douyin.py comments "<target>" --limit 100
 ```
 
-Returns the first `--limit` top-level comments (default 20, max 200) in Douyin's order (hot first): `post_id`, `total`, `returned`, `has_more`, and `comments`, each with `cid`, `text`, `author`, `author_uid`, `digg_count`, `reply_count`, `create_time`, `ip_label`. There is no cursor: to see more, ask for a larger `--limit`. Larger limits take longer, since the page loads about 10 comments per scroll.
+Returns the first `--limit` top-level comments (default 20, max 200) in Douyin's order (hot first): `post_id`, `total`, `returned`, `has_more`, and `comments`, each with `cid`, `text`, `author`, `author_uid`, `digg_count`, `reply_count`, `create_time`, `ip_label`. There is no cursor: to see more, ask for a larger `--limit`. `total` also counts replies and folded comments, so `returned` can stay below it with `has_more: false`. Larger limits take longer, since the page loads about 10 comments per scroll.
 
 ## `download`
 

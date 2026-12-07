@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -37,7 +38,10 @@ SESSION_COOKIES = ("sessionid", "sessionid_ss")
 MAX_COMMENTS = 200
 PAGE_TIMEOUT_MS = 45_000
 DETAIL_WAIT_S = 20.0
+EMBED_AFTER_S = 1.5  # look for embedded data once the API has had a moment to answer
 COMMENT_IDLE_SCROLLS = 3
+COMMENT_TAB_WAIT_MS = 8_000
+COMMENT_TAB_RE = re.compile(r"^评论\s*[(（]\d+[)）]$")
 LOGIN_TIMEOUT_S = 900
 
 
@@ -263,6 +267,163 @@ def parse_comments(pages: list[dict[str, Any]], post_id: str, limit: int) -> dic
     }
 
 
+# --------------------------------------------------------------------------- embedded page data (pure)
+#
+# Pages opened under /note/ (and sometimes others) fetch no aweme/detail: the Post arrives embedded in
+# the HTML as React Server Component chunks, `self.__pace_f.push([1, "<id>:<json>"])`, in camelCase.
+# These helpers turn that into the same shape as the API responses, so one parser serves both.
+
+EMBED_PREFIX = "self.__pace_f.push("
+RSC_UNDEFINED = "$undefined"
+
+
+def _d(v: Any) -> Any:
+    return None if v == RSC_UNDEFINED else v
+
+
+def _src_list(addr: Any) -> list[str]:
+    """URLs from any of the embedded forms: {"urlList": [...]}, [{"src": ...}], or [str]."""
+    if isinstance(addr, dict):
+        addr = addr.get("urlList") or []
+    if not isinstance(addr, list):
+        return []
+    urls = [x.get("src") if isinstance(x, dict) else x for x in addr]
+    return [u for u in urls if isinstance(u, str) and u.startswith("http")]
+
+
+def find_embedded_node(chunks: list[str], post_id: str) -> dict[str, Any] | None:
+    """The RSC props object that carries this Post (`{"awemeId": post_id, "aweme": {...}, "comment": {...}}`)."""
+
+    def walk(o: Any) -> dict[str, Any] | None:
+        if isinstance(o, dict):
+            if o.get("awemeId") == post_id and isinstance(o.get("aweme"), dict):
+                return o
+            o = list(o.values())
+        if isinstance(o, list):
+            for item in o:
+                found = walk(item)
+                if found:
+                    return found
+        return None
+
+    for text in chunks:
+        text = text.strip().rstrip(";")
+        if not (text.startswith(EMBED_PREFIX) and text.endswith(")")):
+            continue
+        try:
+            arg = json.loads(text[len(EMBED_PREFIX):-1])
+        except ValueError:
+            continue
+        if not (isinstance(arg, list) and len(arg) > 1 and isinstance(arg[1], str)):
+            continue
+        for line in arg[1].splitlines():
+            _, _, body = line.partition(":")
+            try:
+                found = walk(json.loads(body))
+            except ValueError:
+                continue
+            if found:
+                return found
+    return None
+
+
+def embedded_detail(node: dict[str, Any]) -> dict[str, Any]:
+    """An embedded Post in the shape of an aweme/detail response."""
+    aweme = node.get("aweme") or {}
+    det = aweme.get("detail")
+    if not isinstance(det, dict) or not _d(det.get("awemeId")):
+        reason = _d((aweme.get("filterDetail") or {}).get("filterReason"))
+        return {"aweme_detail": None, "filter_detail": {"filter_reason": reason}}
+    video = det.get("video") or {}
+    status = det.get("status") or {}
+    author = det.get("authorInfo") or {}
+    stats = det.get("stats") or {}
+    mix = det.get("mixInfo") or {}
+    music = det.get("music") or {}
+
+    def addr(urls: Any, width: Any, height: Any, size: Any = None) -> dict[str, Any]:
+        return {"url_list": _src_list(urls), "width": _d(width), "height": _d(height), "data_size": _d(size)}
+
+    return {
+        "aweme_detail": {
+            "aweme_id": det["awemeId"],
+            "desc": _d(det.get("desc")) or "",
+            "item_title": _d(det.get("itemTitle")) or "",
+            "create_time": _d(det.get("createTime")),
+            "duration": _d(video.get("duration")) or _d(det.get("duration")),
+            "region": _d(det.get("region")) or "",
+            "text_extra": [{"hashtag_name": _d(t.get("hashtagName"))} for t in det.get("textExtra") or [] if isinstance(t, dict)],
+            "seo_info": {"ocr_content": _d((det.get("seoInfo") or {}).get("ocrContent")) or ""},
+            "author": {
+                "nickname": _d(author.get("nickname")),
+                "uid": _d(author.get("uid")),
+                "sec_uid": _d(author.get("secUid")),
+                "unique_id": _d(author.get("uniqueId")),
+            },
+            "statistics": {
+                "digg_count": stats.get("diggCount", 0),
+                "comment_count": stats.get("commentCount", 0),
+                "collect_count": stats.get("collectCount", 0),
+                "share_count": stats.get("shareCount", 0),
+            },
+            "status": {
+                "is_delete": bool(status.get("isDelete")),
+                "private_status": status.get("privateStatus") or (1 if det.get("isPrivate") is True else 0),
+            },
+            "mix_info": {"mix_id": _d(mix.get("mixId")), "mix_name": _d(mix.get("mixName"))},
+            "music": {"title": _d(music.get("title")), "play_url": {"url_list": _src_list(music.get("playUrl"))}},
+            "images": [
+                {"url_list": _src_list(im.get("urlList")), "width": _d(im.get("width")), "height": _d(im.get("height"))}
+                for im in det.get("images") or []
+                if isinstance(im, dict)
+            ],
+            "video": {
+                "width": _d(video.get("width")),
+                "height": _d(video.get("height")),
+                "play_addr": addr(video.get("playAddr"), video.get("width"), video.get("height"), video.get("dataSize")),
+                "bit_rate": [
+                    {
+                        "bit_rate": _d(b.get("bitRate")),
+                        "is_h265": _d(b.get("isH265")),
+                        "play_addr": addr(b.get("playAddr"), b.get("width"), b.get("height"), b.get("dataSize")),
+                    }
+                    for b in video.get("bitRateList") or []
+                    if isinstance(b, dict)
+                ],
+                "origin_cover": {"url_list": _src_list(video.get("originCoverUrlList") or video.get("coverUrlList"))},
+            },
+        }
+    }
+
+
+def embedded_comment_page(node: dict[str, Any]) -> dict[str, Any] | None:
+    """The first comment page embedded beside the Post, in the shape of a comment/list response."""
+    c = node.get("comment")
+    if not isinstance(c, dict) or not isinstance(c.get("comments"), list):
+        return None
+    total = _d(c.get("total"))
+    cursor = _d(c.get("cursor"))
+    return {
+        "comments": [
+            {
+                "cid": _d(x.get("cid")),
+                "text": _d(x.get("text")) or "",
+                "user": {"nickname": _d((x.get("user") or {}).get("nickname")), "uid": _d((x.get("user") or {}).get("uid"))},
+                "digg_count": _d(x.get("diggCount")) or 0,
+                "reply_comment_total": _d(x.get("replyCommentTotal")) or _d(x.get("replyTotal")) or 0,
+                "create_time": _d(x.get("createTime")),
+                "ip_label": _d(x.get("ipLabel")) or "",
+            }
+            for x in c["comments"]
+            if isinstance(x, dict)
+        ],
+        # The embedded page reports hasMore false even when the scroll API serves more.
+        "has_more": bool(_d(c.get("hasMore"))) or (isinstance(total, int) and isinstance(cursor, int) and cursor < total),
+        "cursor": cursor,
+        "total": total,
+    }
+
+
 # --------------------------------------------------------------------------- session
 
 
@@ -370,6 +531,7 @@ class PostPage:
         self.details: dict[str, dict[str, Any]] = {}
         self.comment_pages: dict[str, list[dict[str, Any]]] = {}
         self._new_comment_page = asyncio.Event()
+        self._api_comment_pages = 0
         self.page: Any = None
 
     async def _on_response(self, resp: Any) -> None:
@@ -390,6 +552,7 @@ class PostPage:
             self.details.setdefault(aweme_id, body)
         else:
             self.comment_pages.setdefault(aweme_id, []).append(body)
+            self._api_comment_pages += 1
             self._new_comment_page.set()
 
     async def open(self, url: str) -> dict[str, Any]:
@@ -406,12 +569,16 @@ class PostPage:
             ) from exc
 
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + DETAIL_WAIT_S
-        while loop.time() < deadline:
+        start = loop.time()
+        while loop.time() < start + DETAIL_WAIT_S:
             self.post_id = self.post_id or post_id_from_url(self.page.url)
             if self.post_id and self.post_id in self.details:
                 return self.details[self.post_id]
-            await asyncio.sleep(0.25)
+            if self.post_id and loop.time() > start + EMBED_AFTER_S:
+                embedded = await self._embedded()
+                if embedded:
+                    return embedded
+            await asyncio.sleep(0.25 if loop.time() < start + EMBED_AFTER_S else 1.0)
 
         if await self._shows_verification():
             raise verification_required()
@@ -427,13 +594,44 @@ class PostPage:
             "Retry once; if it repeats, Douyin may have changed its web app. See references/troubleshooting.md.",
         )
 
+    async def _embedded(self) -> dict[str, Any] | None:
+        """The Post as embedded in the page's HTML, in API shape; queues its first comment page."""
+        try:
+            chunks = await self.page.evaluate(
+                """(pid) => Array.from(document.scripts, s => s.textContent || '')
+                    .filter(t => t.startsWith('self.__pace_f.push(') && t.includes(pid) && t.includes('awemeId'))""",
+                self.post_id,
+            )
+        except Exception:  # noqa: BLE001 - the page may still be navigating
+            return None
+        node = find_embedded_node(chunks, self.post_id or "")
+        if not node:
+            return None
+        first = embedded_comment_page(node)
+        if first and first["comments"]:
+            self.comment_pages.setdefault(self.post_id, []).insert(0, first)
+            self._new_comment_page.set()
+        return embedded_detail(node)
+
+    async def _open_comment_tab(self) -> None:
+        """Some layouts open the side panel on 相关推荐; switch it to 评论(N) so scrolling loads comments."""
+        tab = self.page.get_by_text(COMMENT_TAB_RE).first
+        try:
+            await tab.wait_for(state="visible", timeout=COMMENT_TAB_WAIT_MS)  # it renders after the post itself
+            self._new_comment_page.clear()
+            await tab.click(timeout=3000)
+            await asyncio.wait_for(self._new_comment_page.wait(), timeout=3)
+        except Exception:  # noqa: BLE001 - no tab, or it loaded nothing: scrolling still runs
+            pass
+
     async def _shows_verification(self) -> bool:
+        # Every Douyin page loads an invisible risk-control frame (rmc-nocaptcha), so frames prove nothing;
+        # the verification page announces itself in its title or URL.
         try:
             title = await self.page.title()
-            frames = await self.page.locator("iframe[src*='verify'], iframe[src*='captcha']").count()
         except Exception:  # noqa: BLE001
             return False
-        return "验证" in title or frames > 0
+        return "验证码" in title or "verifycenter" in self.page.url
 
     async def collect_comments(self, limit: int) -> list[dict[str, Any]]:
         """Scroll the comment list until `limit` comments, the end, or it stops loading."""
@@ -446,12 +644,14 @@ class PostPage:
         def exhausted() -> bool:
             return bool(pages) and not pages[-1].get("has_more")
 
-        # The first page arrives on its own; give it a moment.
+        # The first page arrives on its own (or embedded in the page); give it a moment.
         if not pages:
             try:
                 await asyncio.wait_for(self._new_comment_page.wait(), timeout=5)
             except asyncio.TimeoutError:
                 pass
+        if count() < limit and not exhausted() and not self._api_comment_pages:
+            await self._open_comment_tab()
         idle = 0
         while count() < limit and not exhausted() and idle < COMMENT_IDLE_SCROLLS:
             self._new_comment_page.clear()
@@ -650,7 +850,8 @@ async def cmd_login(args: argparse.Namespace) -> dict[str, Any]:
                 await asyncio.sleep(0.5)
             timed_out = bool(ctx.pages)
         finally:
-            await ctx.close()
+            with contextlib.suppress(Exception):  # the user may have quit Chrome outright
+                await ctx.close()
     state = session_state()
     if not state["signed_in"]:
         raise CliError(
@@ -753,6 +954,11 @@ def main() -> None:
             result = asyncio.run(result)
     except CliError as err:
         emit_error(cmd, err)
+    except KeyboardInterrupt:
+        # Ctrl-C is a fine way to end `login`: report the session as it stands.
+        if cmd == "login" and session_state()["signed_in"]:
+            emit_json({"ok": True, "command": cmd, "data": {"profile_dir": str(PROFILE_DIR), **session_state()}})
+        emit_error(cmd, CliError("INTERRUPTED", "Stopped with Ctrl-C.", "Run the command again when ready."))
     except ImportError as exc:
         emit_error(
             cmd,

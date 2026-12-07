@@ -11,9 +11,13 @@
 | `INVALID_URL` | No Douyin link or Post ID in the input | Ask for a `v.douyin.com` / `douyin.com` link or a 19-digit Post ID. |
 | `BROWSER_MISSING` | No Google Chrome and no Playwright Chromium | See [install.md](install.md). |
 | `DEPENDENCY_ERROR` | Script run outside `uv run` | See [install.md](install.md). |
+| `INTERRUPTED` | The command was stopped with Ctrl-C (`login` instead reports the session if the user is signed in) | Run it again when ready. |
 | `FETCH_FAILED` | Network or proxy failure, or Douyin changed its web app | Retry once. If it repeats, check connectivity or `--proxy`, then report it to the user. |
 
 ## Common Issues
+
+### Fewer comments than `total`
+`total` counts replies and folded comments too; `has_more: false` means every visible top-level comment was returned.
 
 ### Comments come back empty though `comment_count > 0`
 The author may have restricted comments, or the session is flagged. Check `status`; if signed in, open the post with `--headed` to see what the page shows.

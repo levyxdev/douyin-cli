@@ -10,7 +10,7 @@ uv run <skill-dir>/scripts/douyin.py login
 
 1. A Chrome window opens on douyin.com. It shows Chrome's "controlled by automated test software" bar; that is expected.
 2. The user signs in (QR code from the Douyin app, or phone number) and completes any verification Douyin shows.
-3. The user closes the window. `login` then prints `signed_in: true` with the session's expiry, or `NOT_SIGNED_IN` if the window closed before sign-in finished.
+3. The user closes the window (or presses Ctrl-C in the terminal). `login` then prints `signed_in: true` with the session's expiry, or `NOT_SIGNED_IN` if the window closed before sign-in finished.
 
 **Agents:** `login` needs the user at a visible window, so run it in the user's own terminal (a terminal tab your harness drives); with no such tool, give the user the command and wait for them to say it is done. Tell them what to do in the window. Confirm with `status` afterwards. The other commands run headless from any shell.
 

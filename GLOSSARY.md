@@ -1,0 +1,40 @@
+# douyin-cli
+
+A read-only reader and downloader for public Douyin posts, driven by an agent on the user's behalf.
+
+## Language
+
+**Post**:
+One Douyin publication, either a video or an image gallery, identified by its **Post ID**.
+_Avoid_: aweme, work, 作品 (in prose; `aweme` stays only where Douyin's own field names use it)
+
+**Post ID**:
+The 19-digit number Douyin uses to identify a **Post**.
+_Avoid_: aweme_id, video id
+
+**Share Text**:
+The text a user copies from the Douyin app's share sheet: a caption, hashtags and a `v.douyin.com` short link that leads to a **Post**.
+_Avoid_: share link, share code
+
+**Media**:
+The video file or gallery images of a **Post**, free of Douyin's watermark.
+_Avoid_: asset, play address
+
+**Comment**:
+A top-level reply under a **Post**, written by another Douyin user.
+
+**Profile**:
+The dedicated browser profile douyin-cli reads Douyin through, holding the user's **Session**; separate from the user's everyday browser.
+_Avoid_: browser data, user data dir, cookie jar
+
+**Session**:
+The user's signed-in Douyin state held in the **Profile**.
+_Avoid_: cookie, login state, auth
+
+**Login**:
+The step where the user signs in to Douyin inside a visible window of the **Profile**, which creates or renews the **Session**.
+_Avoid_: cookie import, cookie-init
+
+**Verification**:
+A challenge Douyin shows instead of a **Post** (the 验证码中间页); only the user completes it, inside the **Profile**'s window.
+_Avoid_: captcha bypass, risk-control page

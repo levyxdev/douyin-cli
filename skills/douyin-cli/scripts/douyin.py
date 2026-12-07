@@ -1,55 +1,47 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10,<3.14"
+# requires-python = ">=3.10"
 # dependencies = [
-#   "f2>=0.0.1.7",
 #   "httpx>=0.27.0",
-#   "pyyaml>=6.0",
+#   "playwright>=1.49",
 # ]
 # ///
-"""Lightweight, read-only Douyin CLI wrapper around `f2` designed for AI agents.
+"""Read-only Douyin reader for AI agents.
 
-Outputs clean JSON to stdout while keeping f2 logs out of agent context.
+Opens Douyin's own pages in a real Chrome on a dedicated Profile, keeps the JSON
+those pages fetch, and prints clean JSON to stdout (see docs/adr/0001).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
-import io
 import json
 import os
 import re
-import shutil
+import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Awaitable, Callable, NoReturn
+from urllib.parse import parse_qs, urlparse
 
 import httpx
-import yaml
 
-CACHE_DIR = Path.home() / ".cache" / "douyin-cli"
-DEFAULT_CONFIG_PATHS = [
-    Path.home() / ".config" / "douyin-cli" / "conf.yaml",
-    Path.home() / ".f2" / "conf.yaml",
-]
-COOKIE_PLACEHOLDER = "PASTE_YOUR_DOUYIN_COOKIE_HERE"
+PROFILE_DIR = Path.home() / ".config" / "douyin-cli" / "browser-profile"
+DOUYIN_HOME = "https://www.douyin.com/"
 URL_RE = re.compile(r"https?://[^\s<>\"'\]）)》】]+")
-AWEME_ID_RE = re.compile(r"^\d{15,22}$")
-SUPPORTED_BROWSERS = (
-    "chrome",
-    "firefox",
-    "edge",
-    "opera",
-    "opera_gx",
-    "safari",
-    "chromium",
-    "brave",
-    "vivaldi",
-    "librewolf",
-)
+POST_ID_RE = re.compile(r"^\d{15,22}$")
+POST_PATH_RE = re.compile(r"/(?:video|note)/(\d{15,22})")
+SESSION_COOKIES = ("sessionid", "sessionid_ss")
+MAX_COMMENTS = 200
+PAGE_TIMEOUT_MS = 45_000
+DETAIL_WAIT_S = 20.0
+COMMENT_IDLE_SCROLLS = 3
+LOGIN_TIMEOUT_S = 900
+
+
+# --------------------------------------------------------------------------- output
 
 
 def emit_json(payload: dict[str, Any], exit_code: int = 0) -> NoReturn:
@@ -57,332 +49,452 @@ def emit_json(payload: dict[str, Any], exit_code: int = 0) -> NoReturn:
     sys.exit(exit_code)
 
 
-def emit_error(command: str, code: str, message: str, hint: str) -> NoReturn:
+class CliError(Exception):
+    """An error with a stable `error.code` for the JSON contract."""
+
+    def __init__(self, code: str, message: str, hint: str) -> None:
+        super().__init__(message)
+        self.code, self.message, self.hint = code, message, hint
+
+
+def emit_error(command: str, err: CliError) -> NoReturn:
     emit_json(
-        {
-            "ok": False,
-            "command": command,
-            "error": {
-                "code": code,
-                "message": message,
-                "hint": hint,
-            },
-        },
+        {"ok": False, "command": command, "error": {"code": err.code, "message": err.message, "hint": err.hint}},
         exit_code=1,
     )
 
 
-def _import_f2() -> dict[str, Any]:
-    """Import f2 without creating a `logs/` directory in the caller's CWD."""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    orig_cwd = os.getcwd()
-    try:
-        os.chdir(CACHE_DIR)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            import f2
-            from f2.apps.douyin.crawler import DouyinCrawler
-            from f2.apps.douyin.handler import DouyinHandler
-            from f2.apps.douyin.model import PostComment
-            from f2.apps.douyin.utils import AwemeIdFetcher, ClientConfManager
-            from f2.utils.utils import get_cookie_from_browser
-    finally:
-        os.chdir(orig_cwd)
+def not_signed_in() -> CliError:
+    return CliError(
+        "NOT_SIGNED_IN",
+        "The douyin-cli Profile has no Douyin session.",
+        "Run `login` in the user's own terminal; the user signs in in the window it opens. See references/login.md.",
+    )
 
-    return {
-        "f2": f2,
-        "DouyinCrawler": DouyinCrawler,
-        "DouyinHandler": DouyinHandler,
-        "PostComment": PostComment,
-        "AwemeIdFetcher": AwemeIdFetcher,
-        "ClientConfManager": ClientConfManager,
-        "get_cookie_from_browser": get_cookie_from_browser,
-    }
+
+def verification_required() -> CliError:
+    return CliError(
+        "VERIFICATION_REQUIRED",
+        "Douyin showed a verification page instead of the post.",
+        "Stop retrying. Run `login` in the user's own terminal; the user completes the verification in the window, "
+        "closes it, then retry once. See references/login.md.",
+    )
+
+
+# --------------------------------------------------------------------------- input
 
 
 def extract_target(raw_input: str) -> tuple[str | None, str | None]:
-    """Return (url, aweme_id) from raw share text, URL, or bare aweme_id."""
+    """Return (url, post_id) from Share Text, a URL, or a bare Post ID."""
     text = raw_input.strip()
-    if AWEME_ID_RE.match(text):
+    if POST_ID_RE.match(text):
         return None, text
     match = URL_RE.search(text)
-    if match:
-        return match.group(0).rstrip(".,;!?，。；！？"), None
-    return None, None
+    if not match:
+        return None, None
+    url = match.group(0).rstrip(".,;!?，。；！？")
+    return url, post_id_from_url(url)
 
 
-def load_cookie_from_yaml(path: Path) -> str:
-    if not path.is_file():
-        return ""
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    # Support both `douyin: {cookie: ...}` (f2 format) and top-level `cookie: ...`
-    douyin_cfg = data.get("douyin")
-    if isinstance(douyin_cfg, dict) and douyin_cfg.get("cookie"):
-        cookie = str(douyin_cfg["cookie"]).strip()
-    else:
-        cookie = str(data.get("cookie") or "").strip()
-    # The `cookie-init` template placeholder is not a cookie.
-    return "" if cookie == COOKIE_PLACEHOLDER else cookie
+def post_id_from_url(url: str) -> str | None:
+    parsed = urlparse(url)
+    m = POST_PATH_RE.search(parsed.path)
+    if m:
+        return m.group(1)
+    modal = parse_qs(parsed.query).get("modal_id", [""])[0]
+    return modal if POST_ID_RE.match(modal) else None
 
 
-def read_browser_cookie(command: str, f2_mods: dict[str, Any], browser: str) -> str:
-    """Read douyin.com cookies from a local browser, or emit COOKIE_IMPORT_FAILED."""
-    try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return str(f2_mods["get_cookie_from_browser"](browser, "douyin.com") or "").strip()
-    except Exception as exc:
-        emit_error(
-            command,
-            "COOKIE_IMPORT_FAILED",
-            f"Could not read Douyin cookies from {browser}: {exc}",
-            "From an agent's sandboxed shell the browser profile is unreadable: run this command in the "
-            "user's own terminal. Otherwise quit the browser and retry. See references/cookie.md.",
-        )
-
-
-def resolve_cookie(command: str, args: argparse.Namespace, f2_mods: dict[str, Any]) -> tuple[str, str]:
-    """Resolve cookie and return (cookie_value, source_label)."""
-    if args.cookie:
-        return args.cookie.strip(), "cli-flag"
-
-    env_cookie = os.environ.get("DOUYIN_COOKIE", "").strip()
-    if env_cookie:
-        return env_cookie, "env:DOUYIN_COOKIE"
-
-    if args.config:
-        p = Path(args.config).expanduser()
-        val = load_cookie_from_yaml(p)
-        if val:
-            return val, f"config:{p}"
-
-    for p in DEFAULT_CONFIG_PATHS:
-        val = load_cookie_from_yaml(p)
-        if val:
-            return val, f"config:{p}"
-
-    if args.auto_cookie:
-        val = read_browser_cookie(command, f2_mods, args.auto_cookie)
-        if val:
-            return val, f"browser:{args.auto_cookie}"
-
-    return "", "none"
-
-
-def import_f2_or_exit(command: str) -> dict[str, Any]:
-    try:
-        return _import_f2()
-    except Exception as exc:
-        emit_error(
-            command,
-            "DEPENDENCY_ERROR",
-            f"Failed to import f2: {exc}",
-            "Read references/install.md to install f2 with Python 3.10-3.13.",
-        )
-
-
-def write_private_file(path: Path, text: str) -> None:
-    """Write text to path readable only by the owner, with no world-readable window."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)  # an existing file keeps its old mode otherwise
-    except OSError:
-        pass
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-
-
-def build_f2_kwargs(cookie: str, f2_mods: dict[str, Any], proxies: str | None = None) -> dict[str, Any]:
-    client_conf = f2_mods["ClientConfManager"]
-    headers = dict(client_conf.headers())
-    headers.setdefault(
-        "User-Agent",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+def resolve_target(raw_input: str) -> tuple[str, str | None]:
+    """Return (url to open, post_id if already known), or raise INVALID_URL."""
+    url, post_id = extract_target(raw_input)
+    if post_id:
+        return f"https://www.douyin.com/video/{post_id}", post_id
+    if url and "douyin.com" in (urlparse(url).hostname or ""):
+        return url, None  # a v.douyin.com short link: the redirect names the Post
+    raise CliError(
+        "INVALID_URL",
+        f"No Douyin link or Post ID found in: {raw_input[:80]!r}",
+        "Ask the user for a Douyin share link (https://v.douyin.com/...), a douyin.com/video/ URL, or a 19-digit Post ID.",
     )
-    headers.setdefault("Referer", "https://www.douyin.com/")
 
-    proxy_dict = {"http://": None, "https://": None}
-    if proxies:
-        proxy_dict = {"http://": proxies, "https://": proxies}
 
+# --------------------------------------------------------------------------- parsing (pure)
+
+
+def _iso(ts: Any) -> str | None:
+    if isinstance(ts, (int, float)) and ts > 0:
+        return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
+    return None
+
+
+def _urls(addr: Any) -> list[str]:
+    return [u for u in ((addr or {}).get("url_list") or []) if isinstance(u, str) and u]
+
+
+def _best_video(video: dict[str, Any]) -> dict[str, Any] | None:
+    """The highest-resolution H.264 rendition, falling back to play_addr."""
+    candidates = [
+        b for b in (video.get("bit_rate") or [])
+        if not b.get("is_h265") and _urls(b.get("play_addr"))
+    ]
+    if candidates:
+
+        def sharpness(b: dict[str, Any]) -> tuple[int, int]:
+            pa = b.get("play_addr") or {}
+            return min(pa.get("width") or 0, pa.get("height") or 0), b.get("bit_rate") or 0  # short side: portrait-safe
+
+        best = max(candidates, key=sharpness)
+        addr = best["play_addr"]
+    else:
+        addr = video.get("play_addr") or {}
+    urls = _urls(addr)
+    if not urls:
+        return None
     return {
-        "headers": headers,
-        "proxies": proxy_dict,
-        "cookie": cookie,
-        "timeout": 15,
-        "max_retries": 3,
-        "max_connections": 5,
-        "max_tasks": 5,
-        "page_counts": 20,
-        "max_counts": 0,
-        "languages": "en_US",
+        "urls": urls,
+        "width": addr.get("width") or video.get("width"),
+        "height": addr.get("height") or video.get("height"),
+        "bytes": addr.get("data_size"),
     }
 
 
-def _safe_prop(obj: Any, attr: str, default: Any = None) -> Any:
-    try:
-        val = getattr(obj, attr)
-        return default if val is None else val
-    except Exception:
-        return default
+def post_unavailable(post_id: str, reason: str) -> CliError:
+    return CliError(
+        "POST_UNAVAILABLE",
+        f"Post {post_id} is unavailable: {reason}.",
+        "Tell the user; the post is private, deleted, or restricted. Retrying will not help.",
+    )
 
 
-def _format_ts(ts: Any) -> str | None:
-    if ts is None or ts == "":
-        return None
-    if isinstance(ts, (int, float)):
-        try:
-            return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
-        except Exception:
-            return str(ts)
-    return str(ts)
+def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
+    """Turn an aweme/detail response into the Post shape, or raise POST_UNAVAILABLE."""
+    a = detail.get("aweme_detail")
+    if not isinstance(a, dict) or not a.get("aweme_id"):
+        reason = ((detail.get("filter_detail") or {}).get("filter_reason")) or "Douyin returned no post"
+        raise post_unavailable(post_id, str(reason))
+    status = a.get("status") or {}
+    if status.get("is_delete"):
+        raise post_unavailable(post_id, "deleted")
+    if status.get("private_status"):
+        raise post_unavailable(post_id, "private")
 
-
-async def resolve_aweme_id(raw_input: str, f2_mods: dict[str, Any]) -> str:
-    url, bare_id = extract_target(raw_input)
-    if bare_id:
-        return bare_id
-    if not url:
-        raise ValueError("No valid Douyin URL or aweme_id found in input.")
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        aweme_id = await f2_mods["AwemeIdFetcher"].get_aweme_id(url)
-    if not aweme_id:
-        raise ValueError(f"Could not extract aweme_id from URL: {url}")
-    return str(aweme_id)
-
-
-async def fetch_info_data(aweme_id: str, kwargs: dict[str, Any], f2_mods: dict[str, Any]) -> dict[str, Any]:
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        handler = f2_mods["DouyinHandler"](kwargs)
-        detail = await handler.fetch_one_video(aweme_id)
-
-    resolved_id = _safe_prop(detail, "aweme_id")
-    if not resolved_id:
-        raise RuntimeError(
-            "Douyin returned empty video metadata. Cookie may be missing/expired or request was rate-limited."
-        )
-
-    video_addrs = _safe_prop(detail, "video_play_addr", [])
-    if isinstance(video_addrs, str):
-        video_addrs = [video_addrs] if video_addrs else []
-
-    images = _safe_prop(detail, "images", [])
-    if isinstance(images, str):
-        images = [images] if images else []
-
-    hashtags = _safe_prop(detail, "hashtag_names", [])
-    if isinstance(hashtags, str):
-        hashtags = [hashtags] if hashtags else []
+    images = [
+        {"urls": _urls(img), "width": img.get("width"), "height": img.get("height")}
+        for img in (a.get("images") or [])
+        if _urls(img)
+    ]
+    video = a.get("video") or {}
+    is_gallery = bool(images)
+    music = a.get("music") or {}
+    music_urls = _urls(music.get("play_url"))
+    mix = a.get("mix_info") or {}
+    author = a.get("author") or {}
+    stats = a.get("statistics") or {}
 
     return {
-        "aweme_id": str(resolved_id),
-        "url": f"https://www.douyin.com/video/{resolved_id}",
-        "desc": _safe_prop(detail, "desc_raw") or _safe_prop(detail, "desc") or "",
-        "hashtags": hashtags,
-        "ocr_text": _safe_prop(detail, "seo_ocr_content") or "",
-        "create_time": _format_ts(_safe_prop(detail, "create_time")),
-        "duration_ms": _safe_prop(detail, "duration"),
-        "media_type": _safe_prop(detail, "media_type"),
-        "aweme_type": _safe_prop(detail, "aweme_type"),
-        "region": _safe_prop(detail, "region") or "",
+        "post_id": str(a["aweme_id"]),
+        "url": f"https://www.douyin.com/{'note' if is_gallery else 'video'}/{a['aweme_id']}",
+        "type": "gallery" if is_gallery else "video",
+        "title": a.get("item_title") or "",
+        "desc": a.get("desc") or "",
+        "hashtags": [t["hashtag_name"] for t in (a.get("text_extra") or []) if t.get("hashtag_name")],
+        "ocr_text": (a.get("seo_info") or {}).get("ocr_content") or "",
+        "create_time": _iso(a.get("create_time")),
+        "duration_ms": None if is_gallery else (a.get("duration") or video.get("duration")),
+        "region": a.get("region") or "",
         "author": {
-            "nickname": _safe_prop(detail, "nickname_raw") or _safe_prop(detail, "nickname") or "",
-            "uid": str(_safe_prop(detail, "uid") or ""),
-            "sec_user_id": _safe_prop(detail, "sec_user_id") or "",
-            "unique_id": _safe_prop(detail, "unique_id") or "",
-            "short_id": _safe_prop(detail, "short_id") or "",
+            "nickname": author.get("nickname") or "",
+            "uid": str(author.get("uid") or ""),
+            "sec_uid": author.get("sec_uid") or "",
+            "unique_id": author.get("unique_id") or "",
         },
         "stats": {
-            "digg_count": _safe_prop(detail, "digg_count", 0),
-            "comment_count": _safe_prop(detail, "comment_count", 0),
-            "collect_count": _safe_prop(detail, "collect_count", 0),
-            "share_count": _safe_prop(detail, "share_count", 0),
-            "admire_count": _safe_prop(detail, "admire_count", 0),
+            "digg_count": stats.get("digg_count", 0),
+            "comment_count": stats.get("comment_count", 0),
+            "collect_count": stats.get("collect_count", 0),
+            "share_count": stats.get("share_count", 0),
         },
-        "mix": {
-            "mix_id": _safe_prop(detail, "mix_id") or "",
-            "mix_name": _safe_prop(detail, "mix_name") or "",
-        },
+        "mix": {"id": mix.get("mix_id") or "", "name": mix.get("mix_name") or ""} if mix.get("mix_id") else None,
         "media": {
-            "video_urls": video_addrs,
+            "video": None if is_gallery else _best_video(video),
             "images": images,
-            "cover": _safe_prop(detail, "cover") or "",
-            "music_url": _safe_prop(detail, "music_play_url") or "",
+            "cover": _urls(video.get("origin_cover") or video.get("cover")),
+            "music": {"title": music.get("title") or "", "urls": music_urls} if music_urls else None,
         },
     }
 
 
-async def fetch_comments_data(
-    aweme_id: str,
-    kwargs: dict[str, Any],
-    f2_mods: dict[str, Any],
-    limit: int = 20,
-    cursor: int = 0,
-) -> dict[str, Any]:
+def parse_comments(pages: list[dict[str, Any]], post_id: str, limit: int) -> dict[str, Any]:
+    """Merge comment/list pages in arrival order, dropping repeats, up to `limit`."""
+    seen: set[str] = set()
     comments: list[dict[str, Any]] = []
-    has_more = False
-    next_cursor = cursor
     total = None
-
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        async with f2_mods["DouyinCrawler"](kwargs) as crawler:
-            while len(comments) < limit:
-                page_size = min(20, limit - len(comments))
-                params = f2_mods["PostComment"](
-                    aweme_id=aweme_id,
-                    cursor=next_cursor,
-                    count=page_size,
-                )
-                resp = await crawler.fetch_post_comment(params)
-                if not isinstance(resp, dict):
-                    break
-
-                if total is None and resp.get("total") is not None:
-                    total = resp.get("total")
-
-                raw_list = resp.get("comments") or []
-                if not raw_list:
-                    has_more = False
-                    break
-
-                for item in raw_list:
-                    if not isinstance(item, dict):
-                        continue
-                    user = item.get("user") or {}
-                    comments.append(
-                        {
-                            "cid": str(item.get("cid") or ""),
-                            "text": item.get("text") or "",
-                            "author": user.get("nickname") or "",
-                            "author_uid": str(user.get("uid") or ""),
-                            "digg_count": item.get("digg_count", 0),
-                            "reply_count": item.get("reply_comment_total", 0),
-                            "create_time": _format_ts(item.get("create_time")),
-                            "ip_label": item.get("ip_label") or "",
-                        }
-                    )
-                    if len(comments) >= limit:
-                        break
-
-                has_more = bool(resp.get("has_more"))
-                new_cursor = resp.get("cursor")
-                if not has_more or new_cursor is None or new_cursor == next_cursor:
-                    break
-                next_cursor = int(new_cursor)
-
+    has_more = False
+    for page in pages:
+        if total is None and page.get("total") is not None:
+            total = page.get("total")
+        has_more = bool(page.get("has_more"))
+        for item in page.get("comments") or []:
+            cid = str(item.get("cid") or "")
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            user = item.get("user") or {}
+            comments.append(
+                {
+                    "cid": cid,
+                    "text": item.get("text") or "",
+                    "author": user.get("nickname") or "",
+                    "author_uid": str(user.get("uid") or ""),
+                    "digg_count": item.get("digg_count", 0),
+                    "reply_count": item.get("reply_comment_total", 0),
+                    "create_time": _iso(item.get("create_time")),
+                    "ip_label": item.get("ip_label") or "",
+                }
+            )
+    returned = comments[:limit]
     return {
-        "aweme_id": aweme_id,
+        "post_id": post_id,
         "total": total,
-        "returned": len(comments),
-        "has_more": has_more,
-        "next_cursor": next_cursor,
-        "comments": comments,
+        "returned": len(returned),
+        "has_more": has_more or len(comments) > limit,
+        "comments": returned,
     }
 
+
+# --------------------------------------------------------------------------- session
+
+
+def _chrome_time_now() -> int:
+    """Now, in Chrome's cookie clock: microseconds since 1601-01-01."""
+    return int((datetime.now(timezone.utc).timestamp() + 11_644_473_600) * 1_000_000)
+
+
+def session_state(profile: Path = PROFILE_DIR) -> dict[str, Any]:
+    """Whether the Profile holds an unexpired Douyin Session; reads cookie names only, never values."""
+    db = next((p for p in (profile / "Default" / "Cookies", profile / "Default" / "Network" / "Cookies") if p.is_file()), None)
+    if db is None:
+        return {"signed_in": False, "expires": None}
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT expires_utc, has_expires FROM cookies WHERE host_key LIKE '%douyin.com' AND name IN (?, ?)",
+                SESSION_COOKIES,
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {"signed_in": False, "expires": None}
+    now = _chrome_time_now()
+    live = [exp for exp, has_exp in rows if not has_exp or exp > now]
+    if not live:
+        return {"signed_in": False, "expires": None}
+    latest = max(live)
+    expires = datetime.fromtimestamp(latest / 1_000_000 - 11_644_473_600, tz=timezone.utc).isoformat() if latest else None
+    return {"signed_in": True, "expires": expires}
+
+
+CHROME_PATHS = {
+    "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+    "linux": ["/opt/google/chrome/chrome"],
+    "win32": [
+        os.path.expandvars(r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    ],
+}
+
+
+def find_chrome() -> str | None:
+    for p in CHROME_PATHS.get(sys.platform, []):
+        if Path(p).is_file():
+            return p
+    return None
+
+
+# --------------------------------------------------------------------------- browser
+
+
+def _browser_missing() -> CliError:
+    return CliError(
+        "BROWSER_MISSING",
+        "Neither Google Chrome nor Playwright's bundled Chromium was found.",
+        "Ask the user to install Google Chrome (recommended), or run "
+        "`uv run --with playwright playwright install chromium`. See references/install.md.",
+    )
+
+
+def _profile_busy() -> CliError:
+    return CliError(
+        "PROFILE_BUSY",
+        "Another douyin-cli command (or its login window) is using the Profile.",
+        "Wait for the other command to finish, or ask the user to close the login window, then retry. "
+        "Run douyin-cli commands one at a time.",
+    )
+
+
+async def open_profile(pw: Any, *, headless: bool, proxy: str | None) -> Any:
+    """Launch Chrome on the Profile, falling back to bundled Chromium."""
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    opts: dict[str, Any] = {
+        "headless": headless,
+        "chromium_sandbox": True,  # Playwright turns Chrome's sandbox off unless asked
+        "locale": "zh-CN",
+        "viewport": {"width": 1280, "height": 900},
+    }
+    if proxy:
+        opts["proxy"] = {"server": proxy}
+    channels = ["chrome", None] if find_chrome() else [None, "chrome"]
+    last: Exception | None = None
+    for channel in channels:
+        try:
+            if channel:
+                return await pw.chromium.launch_persistent_context(str(PROFILE_DIR), channel=channel, **opts)
+            return await pw.chromium.launch_persistent_context(str(PROFILE_DIR), **opts)
+        except Exception as exc:  # noqa: BLE001 - classify Playwright's launch failures below
+            msg = str(exc)
+            if "ProcessSingleton" in msg or "SingletonLock" in msg or "profile directory is already in use" in msg:
+                raise _profile_busy() from exc
+            last = exc
+    raise _browser_missing() from last
+
+
+class PostPage:
+    """One Post opened in the Profile; collects the JSON the page fetches for it."""
+
+    def __init__(self, ctx: Any, post_id: str | None) -> None:
+        self.ctx = ctx
+        self.post_id = post_id
+        self.details: dict[str, dict[str, Any]] = {}
+        self.comment_pages: dict[str, list[dict[str, Any]]] = {}
+        self._new_comment_page = asyncio.Event()
+        self.page: Any = None
+
+    async def _on_response(self, resp: Any) -> None:
+        parsed = urlparse(resp.url)
+        path = parsed.path
+        is_detail = "/aweme/detail" in path
+        is_comments = "/comment/list" in path and "reply" not in path
+        if not (is_detail or is_comments):
+            return
+        aweme_id = parse_qs(parsed.query).get("aweme_id", [""])[0]
+        try:
+            body = await resp.json()
+        except Exception:  # noqa: BLE001 - a body we cannot read is a page we did not get
+            return
+        if not isinstance(body, dict):
+            return
+        if is_detail:
+            self.details.setdefault(aweme_id, body)
+        else:
+            self.comment_pages.setdefault(aweme_id, []).append(body)
+            self._new_comment_page.set()
+
+    async def open(self, url: str) -> dict[str, Any]:
+        """Navigate and return the Post's aweme/detail response."""
+        self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
+        self.page.on("response", self._on_response)
+        try:
+            await self.page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+        except Exception as exc:  # noqa: BLE001
+            raise CliError(
+                "FETCH_FAILED",
+                f"Could not open {url}: {type(exc).__name__}",
+                "Check the network or --proxy, then retry once. See references/troubleshooting.md.",
+            ) from exc
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + DETAIL_WAIT_S
+        while loop.time() < deadline:
+            self.post_id = self.post_id or post_id_from_url(self.page.url)
+            if self.post_id and self.post_id in self.details:
+                return self.details[self.post_id]
+            await asyncio.sleep(0.25)
+
+        if await self._shows_verification():
+            raise verification_required()
+        if not self.post_id:
+            raise CliError(
+                "POST_UNAVAILABLE",
+                f"The link did not lead to a post (ended at {urlparse(self.page.url).path or '/'}).",
+                "Ask the user to check the link opens a post in the Douyin app.",
+            )
+        raise CliError(
+            "FETCH_FAILED",
+            f"The post page loaded but never fetched post {self.post_id}.",
+            "Retry once; if it repeats, Douyin may have changed its web app. See references/troubleshooting.md.",
+        )
+
+    async def _shows_verification(self) -> bool:
+        try:
+            title = await self.page.title()
+            frames = await self.page.locator("iframe[src*='verify'], iframe[src*='captcha']").count()
+        except Exception:  # noqa: BLE001
+            return False
+        return "验证" in title or frames > 0
+
+    async def collect_comments(self, limit: int) -> list[dict[str, Any]]:
+        """Scroll the comment list until `limit` comments, the end, or it stops loading."""
+        assert self.post_id and self.page
+        pages = self.comment_pages.setdefault(self.post_id, [])
+
+        def count() -> int:
+            return len({c.get("cid") for p in pages for c in (p.get("comments") or [])})
+
+        def exhausted() -> bool:
+            return bool(pages) and not pages[-1].get("has_more")
+
+        # The first page arrives on its own; give it a moment.
+        if not pages:
+            try:
+                await asyncio.wait_for(self._new_comment_page.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+        idle = 0
+        while count() < limit and not exhausted() and idle < COMMENT_IDLE_SCROLLS:
+            self._new_comment_page.clear()
+            before = len(pages)
+            await self.page.mouse.move(1100, 600)
+            await self.page.mouse.wheel(0, 4000)
+            try:
+                await asyncio.wait_for(self._new_comment_page.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                pass
+            idle = 0 if len(pages) > before else idle + 1
+        return pages
+
+
+async def fetch_post(
+    url: str,
+    post_id: str | None,
+    *,
+    comments: int,
+    headless: bool,
+    proxy: str | None,
+    then: Callable[[Any, dict[str, Any]], Awaitable[Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None, Any]:
+    """Open the Post in the Profile; return (post, comments or None, result of `then`)."""
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        ctx = await open_profile(pw, headless=headless, proxy=proxy)
+        try:
+            page = PostPage(ctx, post_id)
+            post = parse_post(await page.open(url), page.post_id or "")
+            got = None
+            if comments > 0 and not post["stats"]["comment_count"]:
+                got = parse_comments([], post["post_id"], comments)
+            elif comments > 0:
+                got = parse_comments(await page.collect_comments(comments), post["post_id"], comments)
+            extra = await then(ctx, post) if then else None
+            return post, got, extra
+        finally:
+            await ctx.close()
+
+
+# --------------------------------------------------------------------------- download
 
 # Name downloads after the format the CDN actually served (Douyin mixes jpeg/webp/heic images
 # and mp3/m4a audio); unknown types keep the caller's default extension.
@@ -398,6 +510,14 @@ CONTENT_TYPE_EXTS = {
     "audio/x-m4a": ".m4a",
     "audio/aac": ".aac",
 }
+DOWNLOAD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Referer": DOUYIN_HOME,
+}
+
+# A fallback fetcher: (url) -> (status, content type, body). The browser session supplies one.
+Fallback = Callable[[str], Awaitable[tuple[int, str, bytes]]]
 
 
 def _ext_for_content_type(content_type: str | None, default_ext: str) -> str:
@@ -405,38 +525,32 @@ def _ext_for_content_type(content_type: str | None, default_ext: str) -> str:
     return CONTENT_TYPE_EXTS.get(mime, default_ext)
 
 
-def _as_list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else [value]
-
-
 async def download_media(
-    info: dict[str, Any],
+    post: dict[str, Any],
     out_dir: Path,
-    headers: dict[str, Any],
     *,
-    save_video: bool = True,
+    save_media: bool = True,
     save_cover: bool = False,
     save_music: bool = False,
     save_desc: bool = False,
+    proxy: str | None = None,
+    fallback: Fallback | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    aweme_id = info["aweme_id"]
+    post_id = post["post_id"]
+    media = post["media"]
     saved: dict[str, Any] = {"output_dir": str(out_dir.resolve()), "files": [], "failed": []}
 
-    req_headers = {
-        "User-Agent": headers.get("User-Agent", "Mozilla/5.0"),
-        "Referer": headers.get("Referer", "https://www.douyin.com/"),
-    }
+    async with httpx.AsyncClient(headers=DOWNLOAD_HEADERS, follow_redirects=True, timeout=60.0, proxy=proxy) as client:
 
-    async with httpx.AsyncClient(headers=req_headers, follow_redirects=True, timeout=60.0) as client:
-        async def _save_url(urls: list[str], stem: str, default_ext: str, kind: str) -> None:
+        def record(dest: Path, kind: str) -> None:
+            saved["files"].append({"kind": kind, "path": str(dest.resolve()), "bytes": dest.stat().st_size})
+
+        async def save(urls: list[str], stem: str, default_ext: str, kind: str) -> None:
             last_error = "no URL available"
-            # Stream into a .part file so a broken transfer never leaves a
-            # truncated file under the final name.
+            # Stream into a .part file so a broken transfer never leaves a truncated file under the final name.
             part = out_dir / f"{stem}.part"
             for u in urls:
-                if not u:
-                    continue
                 try:
                     async with client.stream("GET", u) as r:
                         if r.status_code != 200:
@@ -447,252 +561,213 @@ async def download_media(
                             async for chunk in r.aiter_bytes(chunk_size=65536):
                                 f.write(chunk)
                     part.replace(dest)
-                    saved["files"].append(
-                        {"kind": kind, "path": str(dest.resolve()), "bytes": dest.stat().st_size}
-                    )
+                    record(dest, kind)
                     return
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - try the next URL
                     part.unlink(missing_ok=True)
                     last_error = f"{type(exc).__name__}: {exc}"
-                    continue
+            if fallback and urls:
+                try:
+                    status, ctype, body = await fallback(urls[0])
+                    if status == 200 and body:
+                        dest = out_dir / f"{stem}{_ext_for_content_type(ctype, default_ext)}"
+                        part.write_bytes(body)
+                        part.replace(dest)
+                        record(dest, kind)
+                        return
+                    last_error = f"{last_error}; browser session: HTTP {status}"
+                except Exception as exc:  # noqa: BLE001
+                    part.unlink(missing_ok=True)
+                    last_error = f"{last_error}; browser session: {type(exc).__name__}"
             saved["failed"].append({"kind": kind, "name": f"{stem}{default_ext}", "error": last_error})
 
-        if save_video:
-            images = info["media"].get("images") or []
-            video_urls = info["media"].get("video_urls") or []
-            if images:
-                for idx, img_url in enumerate(images, start=1):
-                    await _save_url(_as_list(img_url), f"{aweme_id}_img_{idx:02d}", ".jpg", "image")
-            elif video_urls:
-                await _save_url(video_urls, aweme_id, ".mp4", "video")
-
-        if save_cover and info["media"].get("cover"):
-            await _save_url(_as_list(info["media"]["cover"]), f"{aweme_id}_cover", ".jpg", "cover")
-
-        if save_music and info["media"].get("music_url"):
-            await _save_url(_as_list(info["media"]["music_url"]), f"{aweme_id}_music", ".mp3", "music")
+        if save_media:
+            if media["images"]:
+                for idx, img in enumerate(media["images"], start=1):
+                    await save(img["urls"], f"{post_id}_{idx:02d}", ".jpg", "image")
+            elif media["video"]:
+                await save(media["video"]["urls"], post_id, ".mp4", "video")
+            else:
+                saved["failed"].append({"kind": "video", "name": f"{post_id}.mp4", "error": "post has no media URL"})
+        if save_cover and media["cover"]:
+            await save(media["cover"], f"{post_id}_cover", ".jpg", "cover")
+        if save_music and media["music"]:
+            await save(media["music"]["urls"], f"{post_id}_music", ".mp3", "music")
 
     if save_desc:
-        desc_path = out_dir / f"{aweme_id}_desc.txt"
-        desc_path.write_text(info.get("desc", ""), encoding="utf-8")
-        saved["files"].append(
-            {"kind": "desc", "path": str(desc_path.resolve()), "bytes": desc_path.stat().st_size}
-        )
+        desc_path = out_dir / f"{post_id}_desc.txt"
+        desc_path.write_text(post.get("desc", ""), encoding="utf-8")
+        saved["files"].append({"kind": "desc", "path": str(desc_path.resolve()), "bytes": desc_path.stat().st_size})
 
     return saved
 
 
-def cmd_doctor(args: argparse.Namespace) -> None:
-    f2_mods = import_f2_or_exit("doctor")
-    f2_version = getattr(f2_mods["f2"], "__version__", "unknown")
-    cookie_val, cookie_source = resolve_cookie("doctor", args, f2_mods)
-    emit_json(
-        {
-            "ok": True,
-            "command": "doctor",
-            "data": {
-                "python_version": sys.version.split()[0],
-                "f2_version": f2_version,
-                "cookie_configured": bool(cookie_val),
-                "cookie_source": cookie_source,
-                "default_config_path": str(DEFAULT_CONFIG_PATHS[0]),
-                "ffmpeg_available": shutil.which("ffmpeg") is not None,
-            },
-        }
-    )
+def browser_fallback(ctx: Any) -> Fallback:
+    async def fetch(url: str) -> tuple[int, str, bytes]:
+        resp = await ctx.request.get(url, headers={"Referer": DOUYIN_HOME}, timeout=120_000)
+        return resp.status, resp.headers.get("content-type", ""), await resp.body()
+
+    return fetch
 
 
-def cmd_cookie_init(args: argparse.Namespace) -> None:
-    f2_mods = import_f2_or_exit("cookie-init")
-    target = Path(args.out).expanduser()
-    # A browser import refreshes the cookie on purpose; a bare template must not
-    # replace a config that may already hold a working cookie.
-    if not args.browser and target.exists():
-        emit_error(
-            "cookie-init",
-            "CONFIG_EXISTS",
-            f"Config already exists: {target}",
-            "Edit that file to change the cookie, or run `cookie-init --browser <name>` to refresh it. "
-            "See references/cookie.md.",
-        )
-    target.parent.mkdir(parents=True, exist_ok=True)
+# --------------------------------------------------------------------------- commands
 
-    cookie_val = ""
-    source = "template"
-    if args.browser:
-        cookie_val = read_browser_cookie("cookie-init", f2_mods, args.browser)
-        source = f"browser:{args.browser}"
-        if not cookie_val:
-            emit_error(
-                "cookie-init",
-                "COOKIE_NOT_FOUND",
-                f"No douyin.com cookies found in {args.browser}.",
-                "Log in to https://www.douyin.com in that browser first, then retry. See references/cookie.md.",
-            )
 
-    cfg = {
-        "douyin": {
-            "cookie": cookie_val or COOKIE_PLACEHOLDER,
-            "languages": "en_US",
-        }
+def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
+    try:
+        from importlib.metadata import version
+
+        pw_version = version("playwright")
+    except Exception:  # noqa: BLE001
+        pw_version = None
+    return {
+        "python_version": sys.version.split()[0],
+        "playwright_version": pw_version,
+        "chrome": find_chrome(),
+        "profile_dir": str(PROFILE_DIR),
+        "profile_exists": PROFILE_DIR.is_dir(),
+        **session_state(),
     }
-    write_private_file(target, yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
-
-    emit_json(
-        {
-            "ok": True,
-            "command": "cookie-init",
-            "data": {
-                "config_path": str(target.resolve()),
-                "cookie_populated": bool(cookie_val),
-                "source": source,
-            },
-        }
-    )
 
 
-async def _run_async_command(args: argparse.Namespace) -> None:
-    cmd = args.command
-    f2_mods = import_f2_or_exit(cmd)
-    cookie_val, cookie_source = resolve_cookie(cmd, args, f2_mods)
-    if not cookie_val:
-        emit_error(
-            cmd,
-            "MISSING_COOKIE",
-            "No Douyin cookie found.",
-            "Configure a Douyin cookie via `cookie-init --browser chrome`, `DOUYIN_COOKIE`, or `~/.config/douyin-cli/conf.yaml`. See references/cookie.md.",
+async def cmd_login(args: argparse.Namespace) -> dict[str, Any]:
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as pw:
+        ctx = await open_profile(pw, headless=False, proxy=args.proxy)
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            await page.goto(DOUYIN_HOME, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            print(
+                "Sign in to Douyin in the window that opened, finish any verification, then close the window.",
+                file=sys.stderr,
+                flush=True,
+            )
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + args.timeout
+            # On macOS, closing the last window leaves Chrome running, so watch the pages, not the browser.
+            while ctx.pages and loop.time() < deadline:
+                await asyncio.sleep(0.5)
+            timed_out = bool(ctx.pages)
+        finally:
+            await ctx.close()
+    state = session_state()
+    if not state["signed_in"]:
+        raise CliError(
+            "NOT_SIGNED_IN",
+            "The login window closed without a Douyin session." if not timed_out else "Login timed out.",
+            "Run `login` again and have the user sign in before closing the window.",
+        )
+    return {"profile_dir": str(PROFILE_DIR), **state}
+
+
+def require_session() -> None:
+    if not session_state()["signed_in"]:
+        raise not_signed_in()
+
+
+async def cmd_read(args: argparse.Namespace) -> dict[str, Any]:
+    url, post_id = resolve_target(args.target)
+    require_session()
+    limit = max(0, min(args.comments, MAX_COMMENTS))
+    post, comments, _ = await fetch_post(url, post_id, comments=limit, headless=not args.headed, proxy=args.proxy)
+    return {"post": post, **({"comments": comments} if comments is not None else {})}
+
+
+async def cmd_comments(args: argparse.Namespace) -> dict[str, Any]:
+    url, post_id = resolve_target(args.target)
+    require_session()
+    limit = max(1, min(args.limit, MAX_COMMENTS))
+    _, comments, _ = await fetch_post(url, post_id, comments=limit, headless=not args.headed, proxy=args.proxy)
+    return comments or parse_comments([], post_id or "", limit)
+
+
+async def cmd_download(args: argparse.Namespace) -> dict[str, Any]:
+    url, post_id = resolve_target(args.target)
+    require_session()
+
+    async def then(ctx: Any, post: dict[str, Any]) -> dict[str, Any]:
+        return await download_media(
+            post,
+            Path(args.out).expanduser(),
+            save_media=not args.no_media,
+            save_cover=args.cover,
+            save_music=args.music,
+            save_desc=args.desc,
+            proxy=args.proxy,
+            fallback=browser_fallback(ctx),
         )
 
-    try:
-        aweme_id = await resolve_aweme_id(args.target, f2_mods)
-    except ValueError as exc:
-        emit_error(
-            cmd,
-            "INVALID_URL",
-            str(exc),
-            "Pass a valid Douyin share link (https://v.douyin.com/...), video URL, or numeric aweme_id.",
-        )
+    post, _, dl = await fetch_post(url, post_id, comments=0, headless=not args.headed, proxy=args.proxy, then=then)
+    return {"post_id": post["post_id"], "type": post["type"], "title": post["title"], "download": dl}
 
-    kwargs = build_f2_kwargs(cookie_val, f2_mods, proxies=args.proxy)
 
-    try:
-        if cmd == "info":
-            info = await fetch_info_data(aweme_id, kwargs, f2_mods)
-            emit_json({"ok": True, "command": cmd, "cookie_source": cookie_source, "data": info})
-
-        elif cmd == "comments":
-            comments = await fetch_comments_data(
-                aweme_id, kwargs, f2_mods, limit=args.limit, cursor=args.cursor
-            )
-            emit_json({"ok": True, "command": cmd, "cookie_source": cookie_source, "data": comments})
-
-        elif cmd == "download":
-            info = await fetch_info_data(aweme_id, kwargs, f2_mods)
-            dl = await download_media(
-                info,
-                Path(args.out).expanduser(),
-                kwargs["headers"],
-                save_video=not args.no_video,
-                save_cover=args.cover,
-                save_music=args.music,
-                save_desc=args.desc,
-            )
-            emit_json(
-                {
-                    "ok": True,
-                    "command": cmd,
-                    "cookie_source": cookie_source,
-                    "data": {"aweme_id": info["aweme_id"], "desc": info["desc"], "download": dl},
-                }
-            )
-
-        elif cmd == "read":
-            info = await fetch_info_data(aweme_id, kwargs, f2_mods)
-            result: dict[str, Any] = {"info": info}
-            if args.comments > 0:
-                result["comments"] = await fetch_comments_data(
-                    aweme_id, kwargs, f2_mods, limit=args.comments, cursor=0
-                )
-            if args.download:
-                result["download"] = await download_media(
-                    info,
-                    Path(args.out).expanduser(),
-                    kwargs["headers"],
-                    save_video=True,
-                    save_cover=args.cover,
-                    save_music=args.music,
-                    save_desc=args.desc,
-                )
-            emit_json({"ok": True, "command": cmd, "cookie_source": cookie_source, "data": result})
-
-    except Exception as exc:
-        msg = str(exc)
-        code = "FETCH_FAILED"
-        hint = "Check references/troubleshooting.md. If data is empty or 403, refresh your Douyin cookie (references/cookie.md)."
-        if "403" in msg or "cookie" in msg.lower() or "empty" in msg.lower():
-            code = "AUTH_OR_BLOCKED"
-        emit_error(cmd, code, msg, hint)
+COMMANDS: dict[str, Callable[[argparse.Namespace], Any]] = {
+    "status": cmd_status,
+    "login": cmd_login,
+    "read": cmd_read,
+    "comments": cmd_comments,
+    "download": cmd_download,
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="douyin.py",
-        description="Read-only Douyin CLI wrapper around f2 with structured JSON output for AI agents.",
+        description="Read-only Douyin reader for AI agents: JSON on stdout, read through a dedicated Chrome Profile.",
     )
-    parser.add_argument("-c", "--config", help="Path to conf.yaml containing Douyin cookie.")
-    parser.add_argument("-k", "--cookie", help="Raw cookie for a one-off run typed by a person at a terminal (lands in shell history); agents use conf.yaml or DOUYIN_COOKIE.")
-    parser.add_argument(
-        "--auto-cookie",
-        choices=SUPPORTED_BROWSERS,
-        help="Read Douyin cookies directly from a local browser.",
-    )
-    parser.add_argument("--proxy", help="Optional HTTP/HTTPS proxy URL (e.g. http://127.0.0.1:7890).")
+    parser.add_argument("--proxy", help="Proxy URL for Chrome and downloads (e.g. http://127.0.0.1:7890).")
+    parser.add_argument("--headed", action="store_true", help="Debugging: show the browser window while reading.")
 
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status", help="Check Chrome, the Profile, and whether it holds a Douyin session. Offline.")
 
-    sub.add_parser("doctor", help="Check Python, f2, cookie status, and ffmpeg.")
+    p_login = sub.add_parser("login", help="Open a window on the Profile for the user to sign in or pass verification.")
+    p_login.add_argument("--timeout", type=int, default=LOGIN_TIMEOUT_S, help="Seconds to wait for the window to close.")
 
-    p_init = sub.add_parser("cookie-init", help="Create ~/.config/douyin-cli/conf.yaml (optionally import from browser).")
-    p_init.add_argument("--browser", choices=SUPPORTED_BROWSERS, help="Browser to import douyin.com cookies from.")
-    p_init.add_argument("--out", default=str(DEFAULT_CONFIG_PATHS[0]), help="Target config file path.")
+    target_help = "Douyin Share Text, URL, or 19-digit Post ID."
+    p_read = sub.add_parser("read", help="Post metadata plus the first comments.")
+    p_read.add_argument("target", help=target_help)
+    p_read.add_argument("--comments", type=int, default=20, help=f"Comments to include, 0 to skip (default 20, max {MAX_COMMENTS}).")
 
-    p_info = sub.add_parser("info", help="Fetch video/note metadata, OCR text, stats, and watermark-free URLs.")
-    p_info.add_argument("target", help="Douyin share text, URL, or numeric aweme_id.")
+    p_comments = sub.add_parser("comments", help="Top-level comments of a Post.")
+    p_comments.add_argument("target", help=target_help)
+    p_comments.add_argument("--limit", type=int, default=20, help=f"Comments to return (default 20, max {MAX_COMMENTS}).")
 
-    p_comments = sub.add_parser("comments", help="Fetch top-level comments for a Douyin video.")
-    p_comments.add_argument("target", help="Douyin share text, URL, or numeric aweme_id.")
-    p_comments.add_argument("--limit", type=int, default=20, help="Max comments to fetch (default: 20).")
-    p_comments.add_argument("--cursor", type=int, default=0, help="Pagination cursor (default: 0).")
-
-    p_dl = sub.add_parser("download", help="Download watermark-free video or image gallery.")
-    p_dl.add_argument("target", help="Douyin share text, URL, or numeric aweme_id.")
-    p_dl.add_argument("-o", "--out", default="./downloads", help="Output directory (default: ./downloads).")
-    p_dl.add_argument("--no-video", action="store_true", help="Skip downloading video/images.")
-    p_dl.add_argument("--cover", action="store_true", help="Also save cover image.")
-    p_dl.add_argument("--music", action="store_true", help="Also save audio track.")
-    p_dl.add_argument("--desc", action="store_true", help="Also save description text file.")
-
-    p_read = sub.add_parser("read", help="One-shot agent command: info + optional comments + optional download.")
-    p_read.add_argument("target", help="Douyin share text, URL, or numeric aweme_id.")
-    p_read.add_argument("--comments", type=int, default=20, help="Number of comments to fetch (0 to skip, default: 20).")
-    p_read.add_argument("--download", action="store_true", help="Also download watermark-free media.")
-    p_read.add_argument("-o", "--out", default="./downloads", help="Output directory when --download is set.")
-    p_read.add_argument("--cover", action="store_true", help="Also save cover when --download is set.")
-    p_read.add_argument("--music", action="store_true", help="Also save audio track when --download is set.")
-    p_read.add_argument("--desc", action="store_true", help="Also save description text when --download is set.")
-
+    p_dl = sub.add_parser("download", help="Download the Post's watermark-free video or gallery images.")
+    p_dl.add_argument("target", help=target_help)
+    p_dl.add_argument("-o", "--out", default="./downloads", help="Output directory (default ./downloads).")
+    p_dl.add_argument("--no-media", action="store_true", help="Skip the video or images.")
+    p_dl.add_argument("--cover", action="store_true", help="Also save the cover image.")
+    p_dl.add_argument("--music", action="store_true", help="Also save the audio track.")
+    p_dl.add_argument("--desc", action="store_true", help="Also save the description as a text file.")
     return parser
 
 
 def main() -> None:
-    parser = build_parser()
-    args = parser.parse_args()
-    if args.command == "doctor":
-        cmd_doctor(args)
-    elif args.command == "cookie-init":
-        cmd_cookie_init(args)
-    else:
-        asyncio.run(_run_async_command(args))
+    args = build_parser().parse_args()
+    cmd = args.command
+    try:
+        result = COMMANDS[cmd](args)
+        if asyncio.iscoroutine(result):
+            result = asyncio.run(result)
+    except CliError as err:
+        emit_error(cmd, err)
+    except ImportError as exc:
+        emit_error(
+            cmd,
+            CliError("DEPENDENCY_ERROR", f"Missing dependency: {exc}", "Run through `uv run`. See references/install.md."),
+        )
+    except Exception as exc:  # noqa: BLE001 - every failure still answers in JSON
+        emit_error(
+            cmd,
+            CliError(
+                "FETCH_FAILED",
+                f"{type(exc).__name__}: {exc}"[:300],
+                "Retry once; if it repeats, see references/troubleshooting.md.",
+            ),
+        )
+    emit_json({"ok": True, "command": cmd, "data": result})
 
 
 if __name__ == "__main__":

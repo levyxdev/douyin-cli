@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,11 +10,9 @@ from typing import Iterator
 
 import pytest
 
-from conftest import SCRIPT
+from conftest import load_douyin
 
-_spec = importlib.util.spec_from_file_location("douyin", SCRIPT)
-douyin = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(douyin)
+douyin = load_douyin()
 
 # path -> (status, content type, body, declared Content-Length or None for the real length)
 ROUTES: dict[str, tuple[int, str, bytes, int | None]] = {
@@ -46,20 +43,25 @@ def cdn() -> Iterator[str]:
     server.shutdown()
 
 
-def make_info(*, video_urls: list[str] | None = None, images: list | None = None) -> dict:
+def make_post(*, video_urls: list[str] | None = None, images: list[str] | None = None) -> dict:
     return {
-        "aweme_id": "7000000000000000001",
+        "post_id": "7000000000000000001",
         "desc": "",
-        "media": {"video_urls": video_urls or [], "images": images or [], "cover": "", "music_url": ""},
+        "media": {
+            "video": {"urls": video_urls} if video_urls else None,
+            "images": [{"urls": [u]} for u in images or []],
+            "cover": [],
+            "music": None,
+        },
     }
 
 
-def download(info: dict, out_dir: Path, **flags: bool) -> dict:
-    return asyncio.run(douyin.download_media(info, out_dir, {}, **flags))
+def download(post: dict, out_dir: Path, **kw) -> dict:
+    return asyncio.run(douyin.download_media(post, out_dir, **kw))
 
 
 def test_a_video_that_cannot_be_fetched_is_reported_as_failed(cdn: str, tmp_path: Path) -> None:
-    result = download(make_info(video_urls=[f"{cdn}/gone"]), tmp_path)
+    result = download(make_post(video_urls=[f"{cdn}/gone"]), tmp_path)
 
     assert result["files"] == []
     assert [f["kind"] for f in result["failed"]] == ["video"]
@@ -67,7 +69,7 @@ def test_a_video_that_cannot_be_fetched_is_reported_as_failed(cdn: str, tmp_path
 
 
 def test_a_download_cut_off_midway_leaves_no_partial_file(cdn: str, tmp_path: Path) -> None:
-    result = download(make_info(video_urls=[f"{cdn}/truncated"]), tmp_path)
+    result = download(make_post(video_urls=[f"{cdn}/truncated"]), tmp_path)
 
     assert result["files"] == []
     assert [f["kind"] for f in result["failed"]] == ["video"]
@@ -75,6 +77,20 @@ def test_a_download_cut_off_midway_leaves_no_partial_file(cdn: str, tmp_path: Pa
 
 
 def test_a_gallery_image_is_named_after_the_format_the_cdn_sent(cdn: str, tmp_path: Path) -> None:
-    result = download(make_info(images=[f"{cdn}/photo"]), tmp_path)
+    result = download(make_post(images=[f"{cdn}/photo"]), tmp_path)
 
-    assert [Path(f["path"]).name for f in result["files"]] == ["7000000000000000001_img_01.webp"]
+    assert [Path(f["path"]).name for f in result["files"]] == ["7000000000000000001_01.webp"]
+
+
+def test_a_link_the_cdn_refuses_is_fetched_through_the_browser_session(cdn: str, tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    async def browser(url: str) -> tuple[int, str, bytes]:
+        asked.append(url)
+        return 200, "video/mp4", b"video bytes"
+
+    result = download(make_post(video_urls=[f"{cdn}/gone"]), tmp_path, fallback=browser)
+
+    assert asked == [f"{cdn}/gone"]
+    assert [Path(f["path"]).name for f in result["files"]] == ["7000000000000000001.mp4"]
+    assert result["failed"] == []

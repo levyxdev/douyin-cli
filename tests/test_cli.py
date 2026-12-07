@@ -1,21 +1,21 @@
 """Seam 1: the douyin.py CLI as a subprocess, judged by its JSON output.
 
-Runs offline: every case here fails or finishes before any request to Douyin.
+Runs offline: every case here finishes before a browser starts.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from conftest import SCRIPT
-
-PLACEHOLDER_CONFIG = 'douyin:\n  cookie: PASTE_YOUR_DOUYIN_COOKIE_HERE\n  languages: en_US\n'
 
 
 @pytest.fixture
@@ -26,51 +26,60 @@ def home(tmp_path: Path) -> Path:
 
 
 def run_cli(home: Path, *args: str) -> dict:
-    env = {k: v for k, v in os.environ.items() if k != "DOUYIN_COOKIE"}
-    env["HOME"] = str(home)
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
-        env=env,
-        cwd=home,
-        capture_output=True,
-        text=True,
-        timeout=120,
+        [sys.executable, str(SCRIPT), *args], env=env, cwd=home, capture_output=True, text=True, timeout=120
     )
     assert proc.stdout, f"no JSON on stdout; stderr:\n{proc.stderr}"
     return json.loads(proc.stdout)
 
 
-def write_default_config(home: Path, text: str) -> Path:
-    cfg = home / ".config" / "douyin-cli" / "conf.yaml"
-    cfg.parent.mkdir(parents=True)
-    cfg.write_text(text, encoding="utf-8")
-    return cfg
+def chrome_time(dt: datetime) -> int:
+    return int((dt.timestamp() + 11_644_473_600) * 1_000_000)
 
 
-def test_doctor_does_not_count_the_template_placeholder_as_a_cookie(home: Path) -> None:
-    write_default_config(home, PLACEHOLDER_CONFIG)
+def write_profile_cookies(home: Path, *, name: str, expires: datetime) -> None:
+    db = home / ".config" / "douyin-cli" / "browser-profile" / "Default" / "Cookies"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB, expires_utc INTEGER, has_expires INTEGER)")
+    con.execute("INSERT INTO cookies VALUES ('.douyin.com', ?, x'00', ?, 1)", (name, chrome_time(expires)))
+    con.commit()
+    con.close()
 
-    out = run_cli(home, "doctor")
+
+def test_status_on_a_fresh_machine_reports_no_session(home: Path) -> None:
+    out = run_cli(home, "status")
 
     assert out["ok"] is True
-    assert out["data"]["cookie_configured"] is False
+    assert out["data"]["profile_exists"] is False
+    assert out["data"]["signed_in"] is False
 
 
-def test_reading_with_only_the_placeholder_reports_missing_cookie(home: Path) -> None:
-    write_default_config(home, PLACEHOLDER_CONFIG)
+def test_status_sees_a_live_session_in_the_profile(home: Path) -> None:
+    write_profile_cookies(home, name="sessionid", expires=datetime.now(timezone.utc) + timedelta(days=30))
 
-    out = run_cli(home, "info", "7123456789012345678")
+    out = run_cli(home, "status")
+
+    assert out["data"]["signed_in"] is True
+    assert out["data"]["expires"]
+
+
+def test_an_expired_session_does_not_count(home: Path) -> None:
+    write_profile_cookies(home, name="sessionid", expires=datetime.now(timezone.utc) - timedelta(days=1))
+
+    assert run_cli(home, "status")["data"]["signed_in"] is False
+
+
+def test_reading_without_a_session_asks_for_login(home: Path) -> None:
+    out = run_cli(home, "read", "7123456789012345678")
 
     assert out["ok"] is False
-    assert out["error"]["code"] == "MISSING_COOKIE"
+    assert out["error"]["code"] == "NOT_SIGNED_IN"
+    assert "login" in out["error"]["hint"]
 
 
-def test_cookie_init_template_keeps_an_existing_config(home: Path) -> None:
-    existing = 'douyin:\n  cookie: "sessionid=real"\n'
-    cfg = write_default_config(home, existing)
+def test_text_without_a_douyin_link_is_rejected_before_anything_runs(home: Path) -> None:
+    out = run_cli(home, "comments", "see https://example.com/video/1")
 
-    out = run_cli(home, "cookie-init")
-
-    assert out["ok"] is False
-    assert out["error"]["code"] == "CONFIG_EXISTS"
-    assert cfg.read_text(encoding="utf-8") == existing
+    assert out["error"]["code"] == "INVALID_URL"

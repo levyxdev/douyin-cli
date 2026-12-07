@@ -1,0 +1,236 @@
+{
+ "aweme_detail": {
+  "aweme_id": "7000000000000000001",
+  "desc": "掌握信息差就站在了食物链顶端 #agent工程 #大模型开源 #大模型agent开发 #大模型高效用法 #github",
+  "item_title": "掌握信息差就站在了食物链顶端",
+  "create_time": 1793441929,
+  "aweme_type": 0,
+  "duration": 32734,
+  "region": "CN",
+  "text_extra": [
+   {
+    "hashtag_name": "agent工程"
+   },
+   {
+    "hashtag_name": "大模型开源"
+   },
+   {
+    "hashtag_name": "大模型agent开发"
+   },
+   {
+    "hashtag_name": "大模型高效用法"
+   },
+   {
+    "hashtag_name": "github"
+   }
+  ],
+  "seo_info": {
+   "ocr_content": "屏幕上的字幕"
+  },
+  "author": {
+   "nickname": "作者甲",
+   "uid": "1001",
+   "sec_uid": "MS4wLjABAAAA_author",
+   "unique_id": "author_a"
+  },
+  "statistics": {
+   "digg_count": 60841,
+   "comment_count": 707,
+   "collect_count": 61892,
+   "share_count": 11770
+  },
+  "status": {
+   "is_delete": false,
+   "private_status": 0
+  },
+  "mix_info": {
+   "mix_id": "7300000000000000001",
+   "mix_name": "AIGC背后的故事"
+  },
+  "music": {
+   "title": "不烧心BGM",
+   "play_url": {
+    "url_list": [
+     "https://cdn.example/music/0"
+    ]
+   }
+  },
+  "video": {
+   "width": 1080,
+   "height": 1920,
+   "duration": 32734,
+   "play_addr": {
+    "url_list": [
+     "https://cdn.example/play/0",
+     "https://cdn.example/play/1"
+    ],
+    "width": 576,
+    "height": 1024,
+    "data_size": 1
+   },
+   "origin_cover": {
+    "url_list": [
+     "https://cdn.example/cover/0"
+    ]
+   },
+   "bit_rate": [
+    {
+     "gear_name": "normal_1080_0",
+     "bit_rate": 3330117,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/normal_1080_0/0",
+       "https://cdn.example/normal_1080_0/1"
+      ],
+      "width": 1080,
+      "height": 1920,
+      "data_size": 13626010
+     }
+    },
+    {
+     "gear_name": "normal_720_0",
+     "bit_rate": 2412883,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/normal_720_0/0",
+       "https://cdn.example/normal_720_0/1"
+      ],
+      "width": 720,
+      "height": 1280,
+      "data_size": 9872916
+     }
+    },
+    {
+     "gear_name": "low_720_0",
+     "bit_rate": 2319029,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/low_720_0/0",
+       "https://cdn.example/low_720_0/1"
+      ],
+      "width": 720,
+      "height": 1280,
+      "data_size": 9488887
+     }
+    },
+    {
+     "gear_name": "normal_540_0",
+     "bit_rate": 2226994,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/normal_540_0/0",
+       "https://cdn.example/normal_540_0/1"
+      ],
+      "width": 576,
+      "height": 1024,
+      "data_size": 9112306
+     }
+    },
+    {
+     "gear_name": "low_540_0",
+     "bit_rate": 2115823,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/low_540_0/0",
+       "https://cdn.example/low_540_0/1"
+      ],
+      "width": 576,
+      "height": 1024,
+      "data_size": 8657420
+     }
+    },
+    {
+     "gear_name": "1080_1_1",
+     "bit_rate": 2018855,
+     "is_h265": 1,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/1080_1_1/0",
+       "https://cdn.example/1080_1_1/1"
+      ],
+      "width": 1080,
+      "height": 1920,
+      "data_size": 8260652
+     }
+    },
+    {
+     "gear_name": "lower_540_0",
+     "bit_rate": 1488284,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/lower_540_0/0",
+       "https://cdn.example/lower_540_0/1"
+      ],
+      "width": 576,
+      "height": 1024,
+      "data_size": 6089687
+     }
+    },
+    {
+     "gear_name": "720_1_1",
+     "bit_rate": 1420104,
+     "is_h265": 1,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/720_1_1/0",
+       "https://cdn.example/720_1_1/1"
+      ],
+      "width": 720,
+      "height": 1280,
+      "data_size": 5810712
+     }
+    },
+    {
+     "gear_name": "adapt_low_540_0",
+     "bit_rate": 1415865,
+     "is_h265": 0,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/adapt_low_540_0/0",
+       "https://cdn.example/adapt_low_540_0/1"
+      ],
+      "width": 576,
+      "height": 1024,
+      "data_size": 5793367
+     }
+    },
+    {
+     "gear_name": "720_2_1",
+     "bit_rate": 1063545,
+     "is_h265": 1,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/720_2_1/0",
+       "https://cdn.example/720_2_1/1"
+      ],
+      "width": 720,
+      "height": 1280,
+      "data_size": 4351763
+     }
+    },
+    {
+     "gear_name": "720_3_1",
+     "bit_rate": 729527,
+     "is_h265": 1,
+     "play_addr": {
+      "url_list": [
+       "https://cdn.example/720_3_1/0",
+       "https://cdn.example/720_3_1/1"
+      ],
+      "width": 720,
+      "height": 1280,
+      "data_size": 2985046
+     }
+    }
+   ]
+  },
+  "images": null
+ },
+ "status_code": 0
+}

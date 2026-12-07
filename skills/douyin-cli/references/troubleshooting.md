@@ -2,37 +2,24 @@
 
 ## Error Codes
 
-| `error.code` | Likely Cause | Action |
+| `error.code` | Cause | Action |
 |---|---|---|
-| `DEPENDENCY_ERROR` | `f2` failed to import or incompatible Python version | Follow [install.md](install.md) and ensure Python 3.10–3.13 (`uv run` handles this automatically). |
-| `MISSING_COOKIE` | No cookie in CLI flags, `DOUYIN_COOKIE`, or `conf.yaml` | Follow [cookie.md](cookie.md) to run `cookie-init` or configure `conf.yaml`. |
-| `COOKIE_IMPORT_FAILED` | Agent sandbox blocks the browser profile, Keychain denied, or browser locked its database | Follow the `COOKIE_IMPORT_FAILED` causes in [cookie.md](cookie.md). |
-| `CONFIG_EXISTS` | `cookie-init` without `--browser` found a config already in place | Edit that file, or refresh it with `cookie-init --browser <name>`. The template never overwrites. |
-| `COOKIE_NOT_FOUND` | Browser has no `douyin.com` session | Log in to `https://www.douyin.com` in that browser first, then retry. |
-| `INVALID_URL` | Input has no recognizable Douyin link or numeric `aweme_id` | Ask the user for a full `v.douyin.com` / `douyin.com` URL or 19-digit `aweme_id`. |
-| `AUTH_OR_BLOCKED` | Cookie expired, Douyin captcha/risk control triggered, or video is private/deleted | Do not loop retries. Ask the user to open `douyin.com` in their browser to verify the video is accessible and refresh the cookie. |
-| `FETCH_FAILED` | Network timeout, proxy issue, or upstream Douyin API change | Check connectivity/proxy, or upgrade `f2` (`uv run --upgrade <skill-dir>/scripts/douyin.py doctor`). |
+| `NOT_SIGNED_IN` | The Profile has no live Douyin session (never signed in, or it expired) | Run `login` in the user's terminal ([login.md](login.md)), then retry. |
+| `VERIFICATION_REQUIRED` | Douyin showed a verification page instead of the post | Stop retrying. Run `login`; the user completes the verification in the window; retry once. |
+| `PROFILE_BUSY` | Another douyin-cli command or the `login` window is using the Profile | Wait for it to finish (or ask the user to close the window), then retry. Run commands one at a time. |
+| `POST_UNAVAILABLE` | The post is private, deleted, region-restricted, or the link led elsewhere | Tell the user. Retrying will not help. |
+| `INVALID_URL` | No Douyin link or Post ID in the input | Ask for a `v.douyin.com` / `douyin.com` link or a 19-digit Post ID. |
+| `BROWSER_MISSING` | No Google Chrome and no Playwright Chromium | See [install.md](install.md). |
+| `DEPENDENCY_ERROR` | Script run outside `uv run` | See [install.md](install.md). |
+| `FETCH_FAILED` | Network or proxy failure, or Douyin changed its web app | Retry once. If it repeats, check connectivity or `--proxy`, then report it to the user. |
 
 ## Common Issues
 
-### 1. `pydantic-core` fails to build with Rust / PyO3 error
-- **Cause**: Running with Python 3.14+. `f2` pins `pydantic==2.9.2` (`pydantic-core==2.23.4`), whose PyO3 version supports up to Python 3.13.
-- **Fix**: Use `uv run <skill-dir>/scripts/douyin.py ...` (which reads `requires-python = ">=3.10,<3.14"`) or explicitly pass `--python 3.12`.
+### Comments come back empty though `comment_count > 0`
+The author may have restricted comments, or the session is flagged. Check `status`; if signed in, open the post with `--headed` to see what the page shows.
 
-### 2. Empty comments list even when `comment_count > 0`
-- **Cause**: Douyin hides comments from unauthenticated or flagged sessions, or the video creator restricted comments.
-- **Fix**: Refresh your logged-in `douyin.com` cookie in `~/.config/douyin-cli/conf.yaml`.
+### `read` is slow
+Each command starts Chrome and loads the post page (about 10–15 s). Comments add about 3 s per 10. Use `--comments 0` when only metadata is needed.
 
-### 3. `a_bogus` signature rejected after a Douyin update
-- **Cause**: Douyin periodically updates web request signing.
-- **Fix**: Upgrade `f2` to the latest release:
-  ```bash
-  uv run --upgrade <skill-dir>/scripts/douyin.py doctor
-  ```
-
-### 4. A download returns `ok: true` but some media is missing
-- `data.download.failed` lists each item that could not be saved, with the HTTP status or error. Media URLs are short-lived: re-run `download` to fetch fresh ones. Nothing half-written is left behind.
-
-### 5. `f2` creates a `logs/` folder in the current directory
-- `scripts/douyin.py` avoids this automatically by initializing `f2` inside `~/.cache/douyin-cli`.
-- If you run raw `f2 dy` commands directly, run them from a dedicated download folder so `logs/` stays out of your git repositories.
+### Old `conf.yaml` / `DOUYIN_COOKIE`
+Versions before the Profile stored a cookie in `~/.config/douyin-cli/conf.yaml` or read `DOUYIN_COOKIE`. Neither is used any more; the file can be deleted once the user confirms.

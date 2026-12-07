@@ -1,0 +1,108 @@
+{
+ "aweme_detail": {
+  "aweme_id": "7000000000000000002",
+  "desc": "我们能从书里看到什么？会看到你不曾经历过的生活疾苦，有人生而艰难，却从未放弃活的希望；也能看到真诚和虚伪的人性并存，有人道貌岸然，也有人善良赤诚，人类的喜怒哀乐是如此丰富。今天是一期写透人性和生活的书单分享，希望我们能看透生活真相之后，依然热爱生活！ #晒出读书笔记 #读书笔记",
+  "item_title": "",
+  "create_time": 1653555751,
+  "aweme_type": 68,
+  "duration": 0,
+  "region": "CN",
+  "text_extra": [
+   {
+    "hashtag_name": "晒出读书笔记"
+   },
+   {
+    "hashtag_name": "读书笔记"
+   }
+  ],
+  "seo_info": {},
+  "author": {
+   "nickname": "作者甲",
+   "uid": "1001",
+   "sec_uid": "MS4wLjABAAAA_author",
+   "unique_id": "author_a"
+  },
+  "statistics": {
+   "digg_count": 22132,
+   "comment_count": 269,
+   "collect_count": 3236,
+   "share_count": 606
+  },
+  "status": {
+   "is_delete": false,
+   "private_status": 0
+  },
+  "mix_info": null,
+  "music": {
+   "title": "@小溪0大海创作的原声",
+   "play_url": {
+    "url_list": [
+     "https://cdn.example/music/0"
+    ]
+   }
+  },
+  "video": {
+   "width": 1080,
+   "height": 1620,
+   "duration": 0,
+   "play_addr": {
+    "url_list": [
+     "https://cdn.example/play/0",
+     "https://cdn.example/play/1"
+    ],
+    "width": 576,
+    "height": 1024,
+    "data_size": 1
+   },
+   "origin_cover": {
+    "url_list": [
+     "https://cdn.example/cover/0"
+    ]
+   },
+   "bit_rate": []
+  },
+  "images": [
+   {
+    "url_list": [
+     "https://cdn.example/img0/0",
+     "https://cdn.example/img0/1"
+    ],
+    "width": 1080,
+    "height": 1620
+   },
+   {
+    "url_list": [
+     "https://cdn.example/img1/0",
+     "https://cdn.example/img1/1"
+    ],
+    "width": 1080,
+    "height": 1620
+   },
+   {
+    "url_list": [
+     "https://cdn.example/img2/0",
+     "https://cdn.example/img2/1"
+    ],
+    "width": 1080,
+    "height": 1620
+   },
+   {
+    "url_list": [
+     "https://cdn.example/img3/0",
+     "https://cdn.example/img3/1"
+    ],
+    "width": 1080,
+    "height": 1620
+   },
+   {
+    "url_list": [
+     "https://cdn.example/img4/0",
+     "https://cdn.example/img4/1"
+    ],
+    "width": 1080,
+    "height": 1620
+   }
+  ]
+ },
+ "status_code": 0
+}

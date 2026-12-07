@@ -2,91 +2,65 @@
 
 ## Accepted Inputs
 
-Every read/download subcommand accepts any of the following as `<target>`:
+`read`, `comments` and `download` take any of these as `<target>`:
 
-- Raw share text copied from the Douyin app (the script automatically extracts the embedded URL)
-- Short share link: `https://v.douyin.com/xxxxxxxx/`
-- Full web URL: `https://www.douyin.com/video/7123456789012345678` or `/note/...` or `?modal_id=...`
-- Bare numeric `aweme_id`: `7123456789012345678`
+- Share text copied from the Douyin app (the link inside is used)
+- Short link: `https://v.douyin.com/xxxxxxxx/`
+- Web URL: `https://www.douyin.com/video/<id>`, `/note/<id>`, or any URL with `?modal_id=<id>`
+- Bare 19-digit Post ID
 
-## Subcommands
-
-### 1. One-Shot Read (`read`) — Best Default for Agents
-
-Fetches metadata, OCR text, stats, and top comments in a single JSON response, with optional media download:
+## `read`: metadata + comments
 
 ```bash
-# Metadata + top 20 comments (no download)
-uv run <skill-dir>/scripts/douyin.py read "https://v.douyin.com/xxxx/" --comments 20
-
-# Metadata + top 50 comments + download watermark-free video
-uv run <skill-dir>/scripts/douyin.py read "https://v.douyin.com/xxxx/" --comments 50 --download -o ./downloads
-
-# Metadata only via read
-uv run <skill-dir>/scripts/douyin.py read "https://v.douyin.com/xxxx/" --comments 0
+uv run <skill-dir>/scripts/douyin.py read "<target>"                # + first 20 comments
+uv run <skill-dir>/scripts/douyin.py read "<target>" --comments 0   # metadata only
 ```
 
-### 2. Metadata Only (`info`)
+`data.post`:
 
-```bash
-uv run <skill-dir>/scripts/douyin.py info "https://v.douyin.com/xxxx/"
-```
-
-Key fields in `data`:
-- `aweme_id`, `url`, `desc` (title + caption + tags), `hashtags`, `ocr_text` (Douyin's built-in on-screen OCR text), `create_time`, `duration_ms`, `media_type`, `region`
-- `author`: `nickname`, `uid`, `sec_user_id`, `unique_id`
+- `post_id`, `url`, `type` (`video` or `gallery`)
+- `title` (Douyin's title field; often empty, especially for galleries), `desc` (the full caption, always present), `hashtags`
+- `ocr_text`: Douyin's own on-screen text recognition, when it provides one (often empty)
+- `create_time` (ISO 8601, UTC), `duration_ms` (videos), `region`
+- `author`: `nickname`, `uid`, `sec_uid`, `unique_id`
 - `stats`: `digg_count`, `comment_count`, `collect_count`, `share_count`
-- `mix`: `mix_id`, `mix_name`
-- `media`: `video_urls` (watermark-free direct URLs), `images` (for photo notes), `cover`, `music_url`
+- `mix`: `{id, name}` of the collection it belongs to, or `null`
+- `media`: `video` (`urls`, `width`, `height`, `bytes` of the sharpest H.264 rendition, or `null` for galleries), `images` (each `urls`, `width`, `height`), `cover` (URLs), `music` (`title`, `urls`, or `null`)
 
-### 3. Comments (`comments`)
+Media URLs are watermark-free and expire within hours; use `download` rather than storing them.
 
-```bash
-# First 20 comments
-uv run <skill-dir>/scripts/douyin.py comments "https://v.douyin.com/xxxx/" --limit 20
+`data.comments` (when `--comments` > 0) has the shape below.
 
-# Next page using next_cursor from previous output
-uv run <skill-dir>/scripts/douyin.py comments "https://v.douyin.com/xxxx/" --limit 20 --cursor 20
-```
-
-Each comment entry contains: `cid`, `text`, `author`, `author_uid`, `digg_count`, `reply_count`, `create_time`, `ip_label`.
-
-### 4. Download (`download`)
+## `comments`
 
 ```bash
-# Watermark-free video or image gallery
-uv run <skill-dir>/scripts/douyin.py download "https://v.douyin.com/xxxx/" -o ./downloads
-
-# Include cover image, audio track, and description text file
-uv run <skill-dir>/scripts/douyin.py download "https://v.douyin.com/xxxx/" -o ./downloads --cover --music --desc
-
-# Audio only (skip video)
-uv run <skill-dir>/scripts/douyin.py download "https://v.douyin.com/xxxx/" -o ./downloads --no-video --music
+uv run <skill-dir>/scripts/douyin.py comments "<target>" --limit 100
 ```
 
-The result's `download` object holds `files` (each saved `path`, `kind`, `bytes`) and `failed` (each item that could not be saved, with its `error`). File extensions follow the format the CDN actually served (for example `.webp` images or `.m4a` audio).
+Returns the first `--limit` top-level comments (default 20, max 200) in Douyin's order (hot first): `post_id`, `total`, `returned`, `has_more`, and `comments`, each with `cid`, `text`, `author`, `author_uid`, `digg_count`, `reply_count`, `create_time`, `ip_label`. There is no cursor: to see more, ask for a larger `--limit`. Larger limits take longer, since the page loads about 10 comments per scroll.
 
-### 5. Reading Spoken Content (Transcript)
-
-1. First check `data.ocr_text` and `data.desc` from `info` / `read` — many Douyin videos already have on-screen captions captured in `ocr_text`.
-2. If you need a full spoken-word transcript, download the video (or `--music` track) and pass the saved local file path to a local speech-to-text tool (such as `voxx`, `whisper`, or `faster-whisper`).
-
-### 6. Global Options
-
-Place global options **before** the subcommand:
+## `download`
 
 ```bash
-uv run <skill-dir>/scripts/douyin.py --config /path/to/conf.yaml --proxy http://127.0.0.1:7890 info "<url>"
+uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads
+uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --cover --music --desc
+uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --no-media --music   # audio only
 ```
 
-## Advanced Batch Modes (Native `f2 dy` CLI)
+Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. `data.download` holds `files` (`kind`, `path`, `bytes`) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
 
-For bulk downloads (author profiles, likes, collections, mixes, live streams), install `f2` (`uv tool install --python 3.12 f2`) and run `f2 dy` directly:
+## Spoken content (transcript)
+
+1. Check `desc` and `ocr_text` first.
+2. For the spoken words, download the video (or `--no-media --music`) and pass the saved file to a local speech-to-text tool such as `voxx`, `whisper`, or `faster-whisper`.
+
+## Global options
+
+Place them before the subcommand:
 
 ```bash
-# Download an author's posts (limit to 10)
-f2 dy -c ~/.config/douyin-cli/conf.yaml -M post -u "https://www.douyin.com/user/<sec_user_id>" -o 10 -p ./downloads
-
-# Download a mix/collection
-f2 dy -c ~/.config/douyin-cli/conf.yaml -M mix -u "<mix-or-video-url>" -p ./downloads
+uv run <skill-dir>/scripts/douyin.py --proxy http://127.0.0.1:7890 read "<target>"
 ```
+
+- `--proxy <url>`: route Chrome and downloads through a proxy.
+- `--headed`: show the browser window while reading (debugging only).

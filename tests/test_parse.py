@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -16,6 +17,7 @@ douyin = load_douyin()
     [
         ("8.23 复制 https://v.douyin.com/e4vzgnTHbG4/ 打开Dou音", ("https://v.douyin.com/e4vzgnTHbG4/", None)),
         ("https://www.douyin.com/note/7101967861656112418", (None, "7101967861656112418")),
+        ("https://www.douyin.com/article/7694504675588001062", (None, "7694504675588001062")),
         ("https://www.douyin.com/jingxuan?modal_id=7702774431202267850", (None, "7702774431202267850")),
         ("7702774431202267850", (None, "7702774431202267850")),
     ],
@@ -26,6 +28,10 @@ def test_targets_resolve_to_a_page_and_a_post_id_when_known(text: str, expected:
     assert (url if expected[0] else None, post_id) == expected
     if post_id:
         assert url == f"https://www.douyin.com/video/{post_id}"
+
+
+def test_a_short_link_that_lands_on_an_article_yields_its_post_id() -> None:
+    assert douyin.post_id_from_url("https://www.douyin.com/article/7694504675588001062?previous_page=app_code_link") == "7694504675588001062"
 
 
 def test_a_video_post_keeps_the_sharpest_h264_rendition() -> None:
@@ -134,3 +140,52 @@ def test_the_embedded_first_comment_page_leads_and_says_more_remain() -> None:
     assert got["returned"] == 5
     assert got["comments"][0]["text"] == "嵌入评论 0"
     assert got["comments"][0]["reply_count"] == 2
+
+
+# Articles (抖音文章) arrive as an aweme/detail whose video holds only the background music.
+
+
+def test_an_article_post_carries_its_title_and_markdown_body() -> None:
+    post = douyin.parse_post(fixture("detail_article.json"), "7000000000000000004")
+
+    assert post["type"] == "article"
+    assert post["url"] == "https://www.douyin.com/article/7000000000000000004"
+    assert post["title"] == "事实证明，倒买倒卖是最快的赚钱捷径了！"
+    assert post["article"] == {
+        "markdown": "事实证明，倒买倒卖是最快的赚钱捷径了！\n\n**1.AI工具搬国内知识付费**\n\n一套指令卖99元。"
+        "\n\n**2.海外资料订阅翻译成中文卖**\n\n149元/年。",
+        "read_time_s": 140,
+    }
+    assert post["duration_ms"] is None
+
+
+def test_an_article_has_no_video_and_offers_its_background_audio_as_music() -> None:
+    post = douyin.parse_post(fixture("detail_article.json"), "7000000000000000004")
+
+    assert post["media"]["video"] is None
+    assert post["media"]["music"] == {"title": "于人于物 细水长流 弥足珍贵", "urls": ["https://cdn.example/bgm/0"]}
+    assert post["media"]["cover"] == ["https://cdn.example/poster/0", "https://cdn.example/poster/1"]
+    assert post["media"]["images"] == []
+
+
+def test_an_article_lists_its_pictures_as_images() -> None:
+    detail = copy.deepcopy(fixture("detail_article.json"))
+    info = detail["aweme_detail"]["article_info"]
+    fe = json.loads(info["fe_data"])
+    fe["image_list"] = [{"uri": "a", "url_list": ["https://cdn.example/pic/0"], "width": 800, "height": 600}, {"uri": "b"}]
+    info["fe_data"] = json.dumps(fe)
+
+    post = douyin.parse_post(detail, "7000000000000000004")
+
+    assert post["type"] == "article"
+    assert post["media"]["images"] == [{"urls": ["https://cdn.example/pic/0"], "width": 800, "height": 600}]
+
+
+def test_a_post_that_is_no_video_gallery_or_article_is_unsupported_rather_than_misread() -> None:
+    detail = copy.deepcopy(fixture("detail_article.json"))
+    del detail["aweme_detail"]["article_info"]
+
+    with pytest.raises(douyin.CliError) as err:
+        douyin.parse_post(detail, "7000000000000000004")
+    assert err.value.code == "UNSUPPORTED_POST"
+    assert "aweme_type 163" in err.value.message

@@ -8,6 +8,7 @@
 | `VERIFICATION_REQUIRED` | Douyin showed a verification page instead of the post | Stop retrying. Run `login`; the user completes the verification in the window; retry once. |
 | `PROFILE_BUSY` | Another douyin-cli command or the `login` window is using the Profile | Wait for it to finish (or ask the user to close the window), then retry. Run commands one at a time. |
 | `POST_UNAVAILABLE` | The post is private, deleted, region-restricted, or the link led elsewhere | Tell the user. Retrying will not help. |
+| `UNSUPPORTED_POST` | The post is neither a video, a gallery nor an article; the message names its `aweme_type` | Tell the user this kind of post is not supported yet. Retrying will not help. |
 | `INVALID_URL` | No Douyin link or Post ID in the input | Ask for a `v.douyin.com` / `douyin.com` link or a 19-digit Post ID. |
 | `BROWSER_MISSING` | No Google Chrome and no Playwright Chromium | See [install.md](install.md). |
 | `DEPENDENCY_ERROR` | Script run outside `uv run` | See [install.md](install.md). |

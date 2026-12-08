@@ -5,8 +5,12 @@ A read-only reader and downloader for public Douyin posts, driven by an agent on
 ## Language
 
 **Post**:
-One Douyin publication, either a video or an image gallery, identified by its **Post ID**.
+One Douyin publication, either a video, an image gallery or an **Article**, identified by its **Post ID**.
 _Avoid_: aweme, work, 作品 (in prose; `aweme` stays only where Douyin's own field names use it)
+
+**Article**:
+A **Post** that is a titled piece of writing, possibly with pictures, rather than a video or a gallery (抖音文章).
+_Avoid_: note (Douyin's `/note/` URLs are galleries), long post, 长文
 
 **Post ID**:
 The 19-digit number Douyin uses to identify a **Post**.
@@ -17,7 +21,7 @@ The text a user copies from the Douyin app's share sheet: a caption, hashtags an
 _Avoid_: share link, share code
 
 **Media**:
-The video file or gallery images of a **Post**, free of Douyin's watermark.
+What a **Post** is made of, free of Douyin's watermark: the video file, the gallery images, or an **Article**'s text and pictures.
 _Avoid_: asset, play address
 
 **Comment**:

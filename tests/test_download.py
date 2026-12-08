@@ -43,10 +43,11 @@ def cdn() -> Iterator[str]:
     server.shutdown()
 
 
-def make_post(*, video_urls: list[str] | None = None, images: list[str] | None = None) -> dict:
+def make_post(*, video_urls: list[str] | None = None, images: list[str] | None = None, article: str | None = None) -> dict:
     return {
         "post_id": "7000000000000000001",
         "desc": "",
+        "article": {"markdown": article, "read_time_s": 1} if article is not None else None,
         "media": {
             "video": {"urls": video_urls} if video_urls else None,
             "images": [{"urls": [u]} for u in images or []],
@@ -93,4 +94,22 @@ def test_a_link_the_cdn_refuses_is_fetched_through_the_browser_session(cdn: str,
 
     assert asked == [f"{cdn}/gone"]
     assert [Path(f["path"]).name for f in result["files"]] == ["7000000000000000001.mp4"]
+    assert result["failed"] == []
+
+
+def test_an_article_is_saved_as_markdown_beside_its_pictures(cdn: str, tmp_path: Path) -> None:
+    result = download(make_post(article="# 标题\n\n正文", images=[f"{cdn}/photo"]), tmp_path)
+
+    assert [(f["kind"], Path(f["path"]).name) for f in result["files"]] == [
+        ("article", "7000000000000000001_article.md"),
+        ("image", "7000000000000000001_01.webp"),
+    ]
+    assert (tmp_path / "7000000000000000001_article.md").read_text(encoding="utf-8") == "# 标题\n\n正文\n"
+    assert result["failed"] == []
+
+
+def test_an_article_without_pictures_is_not_a_failed_video(tmp_path: Path) -> None:
+    result = download(make_post(article="正文"), tmp_path)
+
+    assert [f["kind"] for f in result["files"]] == ["article"]
     assert result["failed"] == []

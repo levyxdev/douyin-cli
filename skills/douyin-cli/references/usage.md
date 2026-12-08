@@ -6,7 +6,7 @@
 
 - Share text copied from the Douyin app (the link inside is used)
 - Short link: `https://v.douyin.com/xxxxxxxx/`
-- Web URL: `https://www.douyin.com/video/<id>`, `/note/<id>`, or any URL with `?modal_id=<id>`
+- Web URL: `https://www.douyin.com/video/<id>`, `/note/<id>`, `/article/<id>`, or any URL with `?modal_id=<id>`
 - Bare 19-digit Post ID
 
 ## `read`: metadata + comments
@@ -18,14 +18,15 @@ uv run <skill-dir>/scripts/douyin.py read "<target>" --comments 0   # metadata o
 
 `data.post`:
 
-- `post_id`, `url`, `type` (`video` or `gallery`)
-- `title` (Douyin's title field; often empty, especially for galleries), `desc` (the full caption, always present), `hashtags`
+- `post_id`, `url`, `type` (`video`, `gallery`, or `article` for 抖音文章)
+- `title` (Douyin's title field; often empty, especially for galleries; an article's title), `desc` (the full caption, always present), `hashtags`
+- `article`: `markdown` (the article's full text) and `read_time_s`, or `null` for videos and galleries
 - `ocr_text`: Douyin's own on-screen text recognition, when it provides one (often empty)
 - `create_time` (ISO 8601, UTC), `duration_ms` (videos), `region`
 - `author`: `nickname`, `uid`, `sec_uid`, `unique_id`
 - `stats`: `digg_count`, `comment_count`, `collect_count`, `share_count`
 - `mix`: `{id, name}` of the collection it belongs to, or `null`
-- `media`: `video` (`urls`, `width`, `height`, `bytes` of the sharpest H.264 rendition, or `null` for galleries), `images` (each `urls`, `width`, `height`), `cover` (URLs), `music` (`title`, `urls`, or `null`)
+- `media`: `video` (`urls`, `width`, `height`, `bytes` of the sharpest H.264 rendition, or `null` for galleries and articles), `images` (each `urls`, `width`, `height`: gallery images, or an article's pictures), `cover` (URLs; an article's header image), `music` (`title`, `urls`, or `null`; an article's background music)
 
 Media URLs are watermark-free and expire within hours; use `download` rather than storing them.
 
@@ -47,7 +48,7 @@ uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --cover 
 uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --no-media --music   # audio only
 ```
 
-Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. `data.download` holds `files` (`kind`, `path`, `bytes`) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
+Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images or an article's pictures, `<post_id>_article.md` for an article's text, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. `data.download` holds `files` (`kind`, `path`, `bytes`) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
 
 ## Spoken content (transcript)
 

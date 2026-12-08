@@ -1,0 +1,63 @@
+{
+ "aweme_detail": {
+  "aweme_id": "7000000000000000004",
+  "aweme_type": 163,
+  "media_type": 43,
+  "desc": "事实证明，倒买倒卖是最快的赚钱捷径了！",
+  "item_title": "",
+  "create_time": 1791516480,
+  "duration": 0,
+  "region": "CN",
+  "text_extra": [],
+  "seo_info": {},
+  "status": {
+   "is_delete": false,
+   "private_status": 0
+  },
+  "author": {
+   "nickname": "作者",
+   "uid": "1",
+   "sec_uid": "s",
+   "unique_id": "u"
+  },
+  "statistics": {
+   "digg_count": 10,
+   "comment_count": 3,
+   "collect_count": 2,
+   "share_count": 1
+  },
+  "music": {
+   "title": "于人于物 细水长流 弥足珍贵",
+   "play_url": {
+    "url_list": []
+   }
+  },
+  "video": {
+   "width": 720,
+   "height": 1280,
+   "duration": 0,
+   "bit_rate": [],
+   "play_addr": {
+    "url_list": [
+     "https://cdn.example/bgm/0"
+    ],
+    "width": 720,
+    "height": 720,
+    "data_size": null
+   },
+   "origin_cover": {
+    "url_list": [
+     "https://cdn.example/video_cover/0"
+    ]
+   }
+  },
+  "article_info": {
+   "article_id": "7000000000000000004",
+   "article_title": "事实证明，倒买倒卖是最快的赚钱捷径了！",
+   "article_content": "{\"markdown\": \"事实证明，倒买倒卖是最快的赚钱捷径了！\\n\\n<br/>\\n\\n**1.AI工具搬国内知识付费**\\n\\n一套指令卖99元。\\n\\n<br/>\\n\\n**2.海外资料订阅翻译成中文卖**\\n\\n149元/年。\", \"long_article_abstract\": \"摘要\"}",
+   "fe_data": "{\"head_poster_list\": {\"uri\": \"x\", \"url_list\": [\"https://cdn.example/poster/0\", \"https://cdn.example/poster/1\"]}, \"image_list\": [], \"read_time\": 2, \"read_time_second\": 140}",
+   "read_time": 2
+  }
+ },
+ "status_code": 0
+}

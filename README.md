@@ -6,9 +6,9 @@ Designed for AI coding agents (**Claude Code**, **Codex**, **Antigravity**, and 
 
 ## Features
 
-- **Read posts**: caption, hashtags, author, stats, collection, and watermark-free media URLs for videos and image galleries.
+- **Read posts**: caption, hashtags, author, stats, collection, and watermark-free media URLs for videos and image galleries, and the full text of articles (抖音文章).
 - **Fetch comments**: up to 200 top-level comments with author, likes, reply count, timestamp, and IP region label.
-- **Download watermark-free media**: the sharpest H.264 video, gallery images, cover, audio track, and caption text.
+- **Download watermark-free media**: the sharpest H.264 video, gallery images, article text as markdown, cover, audio track, and caption text.
 - **Agent-friendly JSON contract**: every command prints `ok` + `data`, or `error.code` + `hint`.
 - **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read.
 - **Zero-install execution**: PEP 723 inline metadata with `uv run`.

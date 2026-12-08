@@ -33,7 +33,7 @@ PROFILE_DIR = Path.home() / ".config" / "douyin-cli" / "browser-profile"
 DOUYIN_HOME = "https://www.douyin.com/"
 URL_RE = re.compile(r"https?://[^\s<>\"'\]）)》】]+")
 POST_ID_RE = re.compile(r"^\d{15,22}$")
-POST_PATH_RE = re.compile(r"/(?:video|note)/(\d{15,22})")
+POST_PATH_RE = re.compile(r"/(?:video|note|article)/(\d{15,22})")
 SESSION_COOKIES = ("sessionid", "sessionid_ss")
 MAX_COMMENTS = 200
 PAGE_TIMEOUT_MS = 45_000
@@ -163,6 +163,39 @@ def _best_video(video: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+BR_LINE_RE = re.compile(r"^[ \t]*<br\s*/?>[ \t]*$", re.MULTILINE | re.IGNORECASE)
+
+
+def _json_field(raw: Any) -> dict[str, Any]:
+    """article_info packs its parts as JSON strings."""
+    if isinstance(raw, dict):
+        return raw
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _article(a: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """The Article's title and body, and its page data (pictures, poster); (None, {}) for other Posts."""
+    info = a.get("article_info")
+    if not isinstance(info, dict):
+        return None, {}
+    content = _json_field(info.get("article_content"))
+    markdown = content.get("markdown")
+    if not isinstance(markdown, str):
+        return None, {}
+    fe = _json_field(info.get("fe_data"))
+    # Douyin spaces paragraphs with lone <br/> lines; drop them and the blank lines they leave.
+    markdown = re.sub(r"\n{3,}", "\n\n", BR_LINE_RE.sub("", markdown)).strip()
+    return {
+        "title": info.get("article_title") or "",
+        "markdown": markdown,
+        "read_time_s": fe.get("read_time_second"),
+    }, fe
+
+
 def post_unavailable(post_id: str, reason: str) -> CliError:
     return CliError(
         "POST_UNAVAILABLE",
@@ -183,29 +216,43 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     if status.get("private_status"):
         raise post_unavailable(post_id, "private")
 
+    article, article_page = _article(a)
+    # Article pictures are unconfirmed against a real Article that has some; assumed shaped like its poster.
+    raw_images = article_page.get("image_list") if article else a.get("images")
     images = [
         {"urls": _urls(img), "width": img.get("width"), "height": img.get("height")}
-        for img in (a.get("images") or [])
-        if _urls(img)
+        for img in (raw_images or [])
+        if isinstance(img, dict) and _urls(img)
     ]
     video = a.get("video") or {}
-    is_gallery = bool(images)
+    is_gallery = bool(images) and not article
+    kind = "article" if article else "gallery" if is_gallery else "video"
+    if kind == "video" and not video.get("bit_rate") and not (a.get("duration") or video.get("duration")):
+        # Neither a gallery nor an Article, and no video stream: a kind of Post this tool does not know yet.
+        raise CliError(
+            "UNSUPPORTED_POST",
+            f"Post {a['aweme_id']} is a kind this tool cannot read yet (aweme_type {a.get('aweme_type')}).",
+            "Tell the user this kind of post is not supported, and suggest reporting it with the post's link.",
+        )
     music = a.get("music") or {}
     music_urls = _urls(music.get("play_url"))
+    if article and not music_urls:
+        music_urls = _urls(video.get("play_addr"))  # an Article's "video" is only its background music
+    cover = _urls(article_page.get("head_poster_list")) or _urls(video.get("origin_cover") or video.get("cover"))
     mix = a.get("mix_info") or {}
     author = a.get("author") or {}
     stats = a.get("statistics") or {}
 
     return {
         "post_id": str(a["aweme_id"]),
-        "url": f"https://www.douyin.com/{'note' if is_gallery else 'video'}/{a['aweme_id']}",
-        "type": "gallery" if is_gallery else "video",
-        "title": a.get("item_title") or "",
+        "url": f"https://www.douyin.com/{ {'gallery': 'note'}.get(kind, kind)}/{a['aweme_id']}",
+        "type": kind,
+        "title": (article and article.pop("title")) or a.get("item_title") or "",
         "desc": a.get("desc") or "",
         "hashtags": [t["hashtag_name"] for t in (a.get("text_extra") or []) if t.get("hashtag_name")],
         "ocr_text": (a.get("seo_info") or {}).get("ocr_content") or "",
         "create_time": _iso(a.get("create_time")),
-        "duration_ms": None if is_gallery else (a.get("duration") or video.get("duration")),
+        "duration_ms": None if kind != "video" else (a.get("duration") or video.get("duration")),
         "region": a.get("region") or "",
         "author": {
             "nickname": author.get("nickname") or "",
@@ -219,11 +266,12 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
             "collect_count": stats.get("collect_count", 0),
             "share_count": stats.get("share_count", 0),
         },
+        "article": article,
         "mix": {"id": mix.get("mix_id") or "", "name": mix.get("mix_name") or ""} if mix.get("mix_id") else None,
         "media": {
-            "video": None if is_gallery else _best_video(video),
+            "video": _best_video(video) if kind == "video" else None,
             "images": images,
-            "cover": _urls(video.get("origin_cover") or video.get("cover")),
+            "cover": cover,
             "music": {"title": music.get("title") or "", "urls": music_urls} if music_urls else None,
         },
     }
@@ -746,6 +794,11 @@ async def download_media(
         def record(dest: Path, kind: str) -> None:
             saved["files"].append({"kind": kind, "path": str(dest.resolve()), "bytes": dest.stat().st_size})
 
+        def write_text(name: str, text: str, kind: str) -> None:
+            dest = out_dir / name
+            dest.write_text(text, encoding="utf-8")
+            record(dest, kind)
+
         async def save(urls: list[str], stem: str, default_ext: str, kind: str) -> None:
             last_error = "no URL available"
             # Stream into a .part file so a broken transfer never leaves a truncated file under the final name.
@@ -782,22 +835,23 @@ async def download_media(
             saved["failed"].append({"kind": kind, "name": f"{stem}{default_ext}", "error": last_error})
 
         if save_media:
+            article = post.get("article")
+            if article:
+                write_text(f"{post_id}_article.md", article["markdown"] + "\n", "article")
             if media["images"]:
                 for idx, img in enumerate(media["images"], start=1):
                     await save(img["urls"], f"{post_id}_{idx:02d}", ".jpg", "image")
             elif media["video"]:
                 await save(media["video"]["urls"], post_id, ".mp4", "video")
-            else:
+            elif not article:
                 saved["failed"].append({"kind": "video", "name": f"{post_id}.mp4", "error": "post has no media URL"})
         if save_cover and media["cover"]:
             await save(media["cover"], f"{post_id}_cover", ".jpg", "cover")
         if save_music and media["music"]:
             await save(media["music"]["urls"], f"{post_id}_music", ".mp3", "music")
 
-    if save_desc:
-        desc_path = out_dir / f"{post_id}_desc.txt"
-        desc_path.write_text(post.get("desc", ""), encoding="utf-8")
-        saved["files"].append({"kind": "desc", "path": str(desc_path.resolve()), "bytes": desc_path.stat().st_size})
+        if save_desc:
+            write_text(f"{post_id}_desc.txt", post.get("desc", ""), "desc")
 
     return saved
 

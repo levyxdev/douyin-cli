@@ -33,6 +33,7 @@ PROFILE_DIR = Path.home() / ".config" / "douyin-cli" / "browser-profile"
 DOUYIN_HOME = "https://www.douyin.com/"
 URL_RE = re.compile(r"https?://[^\s<>\"'\]）)》】]+")
 POST_ID_RE = re.compile(r"^\d{15,22}$")
+URL_PATHS = {"video": "video", "gallery": "note", "article": "article"}  # where douyin.com shows each kind of Post
 POST_PATH_RE = re.compile(r"/(?:video|note|article)/(\d{15,22})")
 SESSION_COOKIES = ("sessionid", "sessionid_ss")
 MAX_COMMENTS = 200
@@ -132,10 +133,6 @@ def _iso(ts: Any) -> str | None:
     return None
 
 
-def _urls(addr: Any) -> list[str]:
-    return [u for u in ((addr or {}).get("url_list") or []) if isinstance(u, str) and u]
-
-
 def _best_video(video: dict[str, Any]) -> dict[str, Any] | None:
     """The highest-resolution H.264 rendition, falling back to play_addr."""
     candidates = [
@@ -163,7 +160,14 @@ def _best_video(video: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-BR_LINE_RE = re.compile(r"^[ \t]*<br\s*/?>[ \t]*$", re.MULTILINE | re.IGNORECASE)
+# Douyin spaces an Article's paragraphs with a lone <br/> line; it goes, with the blank line before it.
+BR_SPACER_RE = re.compile(r"(?:\n\n)?^<br/>$", re.MULTILINE)
+
+
+def _urls(addr: Any) -> list[str]:
+    if not isinstance(addr, dict):
+        return []
+    return [u for u in (addr.get("url_list") or []) if isinstance(u, str) and u]
 
 
 def _json_field(raw: Any) -> dict[str, Any]:
@@ -177,23 +181,23 @@ def _json_field(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _article(a: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """The Article's title and body, and its page data (pictures, poster); (None, {}) for other Posts."""
+def _article(a: dict[str, Any]) -> dict[str, Any] | None:
+    """An Article's title, body, poster and pictures; None for any other Post."""
     info = a.get("article_info")
     if not isinstance(info, dict):
-        return None, {}
-    content = _json_field(info.get("article_content"))
-    markdown = content.get("markdown")
+        return None
+    markdown = _json_field(info.get("article_content")).get("markdown")
     if not isinstance(markdown, str):
-        return None, {}
-    fe = _json_field(info.get("fe_data"))
-    # Douyin spaces paragraphs with lone <br/> lines; drop them and the blank lines they leave.
-    markdown = re.sub(r"\n{3,}", "\n\n", BR_LINE_RE.sub("", markdown)).strip()
+        return None
+    page_extras = _json_field(info.get("fe_data"))
     return {
         "title": info.get("article_title") or "",
-        "markdown": markdown,
-        "read_time_s": fe.get("read_time_second"),
-    }, fe
+        "markdown": BR_SPACER_RE.sub("", markdown),
+        "read_time_s": page_extras.get("read_time_second"),
+        "poster": _urls(page_extras.get("head_poster_list")),
+        # Unconfirmed against a real Article with pictures; assumed shaped like its poster.
+        "pictures": page_extras.get("image_list") or [],
+    }
 
 
 def post_unavailable(post_id: str, reason: str) -> CliError:
@@ -216,18 +220,16 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     if status.get("private_status"):
         raise post_unavailable(post_id, "private")
 
-    article, article_page = _article(a)
-    # Article pictures are unconfirmed against a real Article that has some; assumed shaped like its poster.
-    raw_images = article_page.get("image_list") if article else a.get("images")
+    article = _article(a)
     images = [
         {"urls": _urls(img), "width": img.get("width"), "height": img.get("height")}
-        for img in (raw_images or [])
-        if isinstance(img, dict) and _urls(img)
+        for img in ((article["pictures"] if article else a.get("images")) or [])
+        if _urls(img)
     ]
     video = a.get("video") or {}
-    is_gallery = bool(images) and not article
-    kind = "article" if article else "gallery" if is_gallery else "video"
-    if kind == "video" and not video.get("bit_rate") and not (a.get("duration") or video.get("duration")):
+    duration = a.get("duration") or video.get("duration")
+    kind = "article" if article else "gallery" if images else "video"
+    if kind == "video" and not video.get("bit_rate") and not duration:
         # Neither a gallery nor an Article, and no video stream: a kind of Post this tool does not know yet.
         raise CliError(
             "UNSUPPORTED_POST",
@@ -238,21 +240,21 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     music_urls = _urls(music.get("play_url"))
     if article and not music_urls:
         music_urls = _urls(video.get("play_addr"))  # an Article's "video" is only its background music
-    cover = _urls(article_page.get("head_poster_list")) or _urls(video.get("origin_cover") or video.get("cover"))
+    cover = (article and article["poster"]) or _urls(video.get("origin_cover") or video.get("cover"))
     mix = a.get("mix_info") or {}
     author = a.get("author") or {}
     stats = a.get("statistics") or {}
 
     return {
         "post_id": str(a["aweme_id"]),
-        "url": f"https://www.douyin.com/{ {'gallery': 'note'}.get(kind, kind)}/{a['aweme_id']}",
+        "url": f"https://www.douyin.com/{URL_PATHS[kind]}/{a['aweme_id']}",
         "type": kind,
-        "title": (article and article.pop("title")) or a.get("item_title") or "",
+        "title": (article and article["title"]) or a.get("item_title") or "",
         "desc": a.get("desc") or "",
         "hashtags": [t["hashtag_name"] for t in (a.get("text_extra") or []) if t.get("hashtag_name")],
         "ocr_text": (a.get("seo_info") or {}).get("ocr_content") or "",
         "create_time": _iso(a.get("create_time")),
-        "duration_ms": None if kind != "video" else (a.get("duration") or video.get("duration")),
+        "duration_ms": duration if kind == "video" else None,
         "region": a.get("region") or "",
         "author": {
             "nickname": author.get("nickname") or "",
@@ -266,7 +268,7 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
             "collect_count": stats.get("collect_count", 0),
             "share_count": stats.get("share_count", 0),
         },
-        "article": article,
+        "article": {"markdown": article["markdown"], "read_time_s": article["read_time_s"]} if article else None,
         "mix": {"id": mix.get("mix_id") or "", "name": mix.get("mix_name") or ""} if mix.get("mix_id") else None,
         "media": {
             "video": _best_video(video) if kind == "video" else None,

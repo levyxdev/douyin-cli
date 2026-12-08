@@ -30,7 +30,7 @@ def test_targets_resolve_to_a_page_and_a_post_id_when_known(text: str, expected:
         assert url == f"https://www.douyin.com/video/{post_id}"
 
 
-def test_a_short_link_that_lands_on_an_article_yields_its_post_id() -> None:
+def test_the_article_page_a_short_link_lands_on_yields_its_post_id() -> None:
     assert douyin.post_id_from_url("https://www.douyin.com/article/7694504675588001062?previous_page=app_code_link") == "7694504675588001062"
 
 
@@ -189,3 +189,25 @@ def test_a_post_that_is_no_video_gallery_or_article_is_unsupported_rather_than_m
         douyin.parse_post(detail, "7000000000000000004")
     assert err.value.code == "UNSUPPORTED_POST"
     assert "aweme_type 163" in err.value.message
+
+
+def test_only_the_lone_br_spacer_lines_leave_an_article_body() -> None:
+    detail = copy.deepcopy(fixture("detail_article.json"))
+    info = detail["aweme_detail"]["article_info"]
+    info["article_content"] = json.dumps({"markdown": "  缩进\n\n<br/>\n\n行内<br/>换行\n\n\n\n```\n代码\n```\n\n<br/>"})
+
+    post = douyin.parse_post(detail, "7000000000000000004")
+
+    assert post["article"]["markdown"] == "  缩进\n\n行内<br/>换行\n\n\n\n```\n代码\n```"
+
+
+def test_an_article_poster_in_an_unexpected_shape_falls_back_to_the_video_cover() -> None:
+    detail = copy.deepcopy(fixture("detail_article.json"))
+    info = detail["aweme_detail"]["article_info"]
+    fe = json.loads(info["fe_data"])
+    fe["head_poster_list"] = [{"url_list": ["https://cdn.example/poster/0"]}]
+    info["fe_data"] = json.dumps(fe)
+
+    post = douyin.parse_post(detail, "7000000000000000004")
+
+    assert post["media"]["cover"] == ["https://cdn.example/video_cover/0"]

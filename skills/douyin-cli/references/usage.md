@@ -48,7 +48,7 @@ uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --cover 
 uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --no-media --music   # audio only
 ```
 
-Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images or an article's pictures, `<post_id>_article.md` for an article's text, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. `data.download` holds `files` (`kind`, `path`, `bytes`) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
+Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images or an article's pictures, `<post_id>_article.md` for an article's text, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. For an article, the default download is its text and pictures (`--no-media` skips them); its background music comes only with `--music`. `data.download` holds `files` (`kind`: `video`, `image`, `article`, `cover`, `music` or `desc`; `path`; `bytes`) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
 
 ## Spoken content (transcript)
 

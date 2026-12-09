@@ -10,7 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -57,7 +57,7 @@ def test_status_on_a_fresh_machine_reports_no_session(home: Path) -> None:
 
 
 def test_status_sees_a_live_session_in_the_profile(home: Path) -> None:
-    write_profile_cookies(home, name="sessionid", expires=datetime.now(timezone.utc) + timedelta(days=30))
+    write_profile_cookies(home, name="sessionid", expires=datetime.now(UTC) + timedelta(days=30))
 
     out = run_cli(home, "status")
 
@@ -66,7 +66,7 @@ def test_status_sees_a_live_session_in_the_profile(home: Path) -> None:
 
 
 def test_an_expired_session_does_not_count(home: Path) -> None:
-    write_profile_cookies(home, name="sessionid", expires=datetime.now(timezone.utc) - timedelta(days=1))
+    write_profile_cookies(home, name="sessionid", expires=datetime.now(UTC) - timedelta(days=1))
 
     assert run_cli(home, "status")["data"]["signed_in"] is False
 

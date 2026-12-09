@@ -13,3 +13,6 @@ logs/
 
 # OS
 .DS_Store
+
+# Tooling
+.ruff_cache/

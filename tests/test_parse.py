@@ -31,7 +31,9 @@ def test_targets_resolve_to_a_page_and_a_post_id_when_known(text: str, expected:
 
 
 def test_the_article_page_a_short_link_lands_on_yields_its_post_id() -> None:
-    assert douyin.post_id_from_url("https://www.douyin.com/article/7694504675588001062?previous_page=app_code_link") == "7694504675588001062"
+    url = "https://www.douyin.com/article/7694504675588001062?previous_page=app_code_link"
+
+    assert douyin.post_id_from_url(url) == "7694504675588001062"
 
 
 def test_a_video_post_keeps_the_sharpest_h264_rendition() -> None:

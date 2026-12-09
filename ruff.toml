@@ -1,0 +1,9 @@
+# Pinned here so lint does not depend on anyone's global ruff config.
+target-version = "py312"  # matches requires-python in skills/douyin-cli/scripts/douyin.py
+line-length = 140
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "BLE"]
+
+[lint.isort]
+known-first-party = ["conftest"]

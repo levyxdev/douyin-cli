@@ -67,6 +67,12 @@ Tests run offline against the CLI's JSON output, recorded Douyin responses (`tes
 uv run --no-project --python 3.12 --with pytest --with httpx --with playwright pytest tests
 ```
 
+Lint with the rules pinned in `ruff.toml`:
+
+```bash
+uvx ruff check .
+```
+
 ## Repository Structure
 
 ```text

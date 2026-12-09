@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.12"
 # dependencies = [
 #   "httpx>=0.27.0",
 #   "playwright>=1.49",
@@ -22,9 +22,10 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, NoReturn
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -129,7 +130,7 @@ def resolve_target(raw_input: str) -> tuple[str, str | None]:
 
 def _iso(ts: Any) -> str | None:
     if isinstance(ts, (int, float)) and ts > 0:
-        return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
+        return datetime.fromtimestamp(int(ts), tz=UTC).isoformat()
     return None
 
 
@@ -479,7 +480,7 @@ def embedded_comment_page(node: dict[str, Any]) -> dict[str, Any] | None:
 
 def _chrome_time_now() -> int:
     """Now, in Chrome's cookie clock: microseconds since 1601-01-01."""
-    return int((datetime.now(timezone.utc).timestamp() + 11_644_473_600) * 1_000_000)
+    return int((datetime.now(UTC).timestamp() + 11_644_473_600) * 1_000_000)
 
 
 def session_state(profile: Path = PROFILE_DIR) -> dict[str, Any]:
@@ -503,7 +504,7 @@ def session_state(profile: Path = PROFILE_DIR) -> dict[str, Any]:
     if not live:
         return {"signed_in": False, "expires": None}
     latest = max(live)
-    expires = datetime.fromtimestamp(latest / 1_000_000 - 11_644_473_600, tz=timezone.utc).isoformat() if latest else None
+    expires = datetime.fromtimestamp(latest / 1_000_000 - 11_644_473_600, tz=UTC).isoformat() if latest else None
     return {"signed_in": True, "expires": expires}
 
 
@@ -698,7 +699,7 @@ class PostPage:
         if not pages:
             try:
                 await asyncio.wait_for(self._new_comment_page.wait(), timeout=5)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
         if count() < limit and not exhausted() and not self._api_comment_pages:
             await self._open_comment_tab()
@@ -710,7 +711,7 @@ class PostPage:
             await self.page.mouse.wheel(0, 4000)
             try:
                 await asyncio.wait_for(self._new_comment_page.wait(), timeout=3)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             idle = 0 if len(pages) > before else idle + 1
         return pages

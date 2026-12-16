@@ -56,7 +56,7 @@ Every command prints `{"ok": true, "data": ...}` or `{"ok": false, "error": {"co
 - `UNSUPPORTED_POST` -> tell the user this kind of post is not supported yet.
 - `INVALID_URL` -> ask the user for a Douyin share link, video URL, or 19-digit Post ID.
 - `BROWSER_MISSING` / `XVFB_MISSING` / `DEPENDENCY_ERROR` -> read [references/install.md](references/install.md).
-- `FETCH_FAILED` -> retry once, then read [references/troubleshooting.md](references/troubleshooting.md).
+- `XVFB_FAILED` / `FETCH_FAILED` -> retry once, then read [references/troubleshooting.md](references/troubleshooting.md).
 
 ## Guardrails
 

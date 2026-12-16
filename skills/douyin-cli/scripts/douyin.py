@@ -551,6 +551,15 @@ def _xvfb_missing() -> CliError:
     )
 
 
+def _xvfb_failed(reason: str) -> CliError:
+    return CliError(
+        "XVFB_FAILED",
+        f"Xvfb is installed but did not start: {reason}.",
+        "Retry once. If it repeats, tell the user Xvfb fails on this machine (try `Xvfb -displayfd 1` to see why). "
+        "See references/troubleshooting.md.",
+    )
+
+
 @contextlib.contextmanager
 def virtual_display(*, headless: bool) -> Iterator[str | None]:
     """The X display a headed Chrome should use: None when headless or a screen exists; else a private Xvfb's.
@@ -577,15 +586,15 @@ def virtual_display(*, headless: bool) -> Iterator[str | None]:
     finally:
         os.close(write_fd)
     try:
-        number = b""
-        while not number.endswith(b"\n"):
+        display_number = b""
+        while not display_number.endswith(b"\n"):
             if not select.select([read_fd], [], [], XVFB_START_S)[0]:
-                raise RuntimeError(f"Xvfb did not start within {XVFB_START_S:.0f}s")
+                raise _xvfb_failed(f"no display within {XVFB_START_S:.0f}s")
             chunk = os.read(read_fd, 16)
             if not chunk:
-                raise RuntimeError(f"Xvfb exited before it was ready (exit code {proc.poll()})")
-            number += chunk
-        yield f":{number.decode().strip()}"
+                raise _xvfb_failed(f"it exited with code {proc.wait()}")
+            display_number += chunk
+        yield f":{display_number.decode().strip()}"
     finally:
         os.close(read_fd)
         proc.terminate()

@@ -15,4 +15,5 @@ A cloud agent's container has no screen and is thrown away between sessions, so 
 - A QR code is valid for 60 seconds, so `login --qr` keeps a current one on disk and the agent sends it only when the user is ready to scan.
 - The environment variable is plain text that every session and command in that environment can read: keep it in a personal environment used only for douyin-cli. douyin-cli never prints the exported Session and never writes the variable; the user pastes it in.
 - When the Session expires (about 60 days) or Douyin revokes it, the user logs in again and replaces the variable.
+- Containers run as root, and Chrome won't start sandboxed as root, so douyin-cli turns Chrome's sandbox off when it runs as root on Linux. Running it as a regular user keeps the sandbox.
 - ADR 0001's finding that imported cookies land on Verification holds for cookies from the user's everyday browser, not for cookies a douyin-cli Profile got from its own Login.

@@ -36,9 +36,9 @@ The user's signed-in Douyin state held in the **Profile**.
 _Avoid_: cookie, login state, auth
 
 **Login**:
-The step where the user signs in to Douyin inside a visible window of the **Profile**, which creates or renews the **Session**.
-_Avoid_: cookie import, cookie-init
+The step where the user signs in to Douyin on the **Profile**, either in its window or by scanning, with the Douyin app, a QR code the **Profile** shows; it creates or renews the **Session**.
+_Avoid_: cookie import, cookie-init, QR login (scanning is one way to Login, not a separate thing)
 
 **Verification**:
-A challenge Douyin shows instead of a **Post** (the 验证码中间页); only the user completes it, inside the **Profile**'s window.
+A challenge Douyin shows instead of a **Post** (the 验证码中间页) or partway through a **Login** (身份验证); only the user completes it, never douyin-cli on its own.
 _Avoid_: captcha bypass, risk-control page

@@ -31,6 +31,44 @@ Neither Chrome nor a bundled Chromium was found. Ask the user to install Google 
 uv run --with playwright playwright install chromium
 ```
 
+## `XVFB_MISSING`
+
+A command needed a browser window (`--headed`) on Linux with no display, and Xvfb is not installed. Ask the user to install it, then retry:
+
+```bash
+apt-get install -y xvfb
+```
+
+## Linux server / cloud agent
+
+douyin-cli runs on a Linux machine with no screen (a server, or a cloud agent's container) once these system packages are there:
+
+- **Chrome or Chromium.** douyin-cli looks for `/opt/google/chrome/chrome`, `/usr/bin/google-chrome`, `/usr/bin/chromium` and `/usr/bin/chromium-browser`, in that order, then falls back to Playwright's bundled Chromium. `status` reports the one it found under `chrome` (`null`: bundled Chromium, or none).
+- **`xvfb`.** A command that opens a browser window starts its own Xvfb when `DISPLAY` is unset and stops it when it ends; nobody sets `DISPLAY`. Headless reads don't use it.
+- **Fonts with CJK glyphs** (`fonts-noto-cjk`), so Douyin's pages render Chinese.
+
+On Debian or Ubuntu (x86_64), as root:
+
+```bash
+curl -fsSLO https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+apt-get install -y ./google-chrome-stable_current_amd64.deb xvfb fonts-noto-cjk
+```
+
+Google Chrome has no Linux arm64 build: there, use Debian's `chromium` package or Playwright's Chromium. On Ubuntu, the `chromium-browser` package installs a snap, which most containers can't run.
+
+Chrome can't use its sandbox as root, so douyin-cli turns the sandbox off when it runs as root on Linux (usual in containers). Run it as a regular user to keep the sandbox.
+
+### Network
+
+If the environment only reaches an allowlist of hosts, allow:
+
+- `www.douyin.com`, `sso.douyin.com`, `v.douyin.com`
+- `*.douyinpic.com`, `*.douyinvod.com`, `*.douyinstatic.com`
+- `*.zijieapi.com`, `*.yhgfb-cn-static.com`, `*.bytescm.com`
+- `verify.snssdk.com`, `rmc.bytedance.com`
+
+Full network access is simpler: the CDN hosts Douyin serves from vary. No proxy was needed from a cloud IP in testing (December 2026).
+
 ## `DEPENDENCY_ERROR`
 
 The script ran outside `uv run`, so Playwright or httpx is missing. Run it through `uv run` as above.

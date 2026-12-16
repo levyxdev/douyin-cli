@@ -11,6 +11,7 @@
 | `UNSUPPORTED_POST` | The post is neither a video, a gallery nor an article; the message names its `aweme_type` | Tell the user this kind of post is not supported yet. Retrying will not help. |
 | `INVALID_URL` | No Douyin link or Post ID in the input | Ask for a `v.douyin.com` / `douyin.com` link or a 19-digit Post ID. |
 | `BROWSER_MISSING` | No Google Chrome and no Playwright Chromium | See [install.md](install.md). |
+| `XVFB_MISSING` | A command needed a browser window on Linux with no display, and Xvfb is not installed | Ask the user to run `apt-get install -y xvfb`, then retry. See [install.md](install.md). |
 | `DEPENDENCY_ERROR` | Script run outside `uv run` | See [install.md](install.md). |
 | `INTERRUPTED` | The command was stopped with Ctrl-C (`login` instead reports the session if the user is signed in) | Run it again when ready. |
 | `FETCH_FAILED` | Network or proxy failure, or Douyin changed its web app | Retry once. If it repeats, check connectivity or `--proxy`, then report it to the user. |

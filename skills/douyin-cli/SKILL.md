@@ -41,7 +41,7 @@ Run commands one at a time: the Profile serves one at a time. A download can par
 
 | Situation | Read |
 |---|---|
-| First-time setup, `uv` / Chrome missing, upgrade, or uninstall | [references/install.md](references/install.md) |
+| First-time setup, `uv` / Chrome missing, a Linux server or cloud agent, upgrade, or uninstall | [references/install.md](references/install.md) |
 | Signing in, the Profile, verification pages | [references/login.md](references/login.md) |
 | Full flags, JSON fields, transcription | [references/usage.md](references/usage.md) |
 | Any other `error.code`, empty comments, slow reads | [references/troubleshooting.md](references/troubleshooting.md) |
@@ -55,7 +55,7 @@ Every command prints `{"ok": true, "data": ...}` or `{"ok": false, "error": {"co
 - `POST_UNAVAILABLE` -> tell the user the post is private, deleted, or restricted.
 - `UNSUPPORTED_POST` -> tell the user this kind of post is not supported yet.
 - `INVALID_URL` -> ask the user for a Douyin share link, video URL, or 19-digit Post ID.
-- `BROWSER_MISSING` / `DEPENDENCY_ERROR` -> read [references/install.md](references/install.md).
+- `BROWSER_MISSING` / `XVFB_MISSING` / `DEPENDENCY_ERROR` -> read [references/install.md](references/install.md).
 - `FETCH_FAILED` -> retry once, then read [references/troubleshooting.md](references/troubleshooting.md).
 
 ## Guardrails

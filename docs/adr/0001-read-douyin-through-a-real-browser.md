@@ -5,7 +5,7 @@ douyin-cli opens Douyin's own pages in the user's installed Chrome (driven by Pl
 ## Considered Options
 
 - **Signing requests ourselves.** Douyin keeps changing how it signs and checks requests, so any signing code is one change behind and rejected until it catches up.
-- **Importing cookies from the user's everyday browser.** Blocked by agent sandboxes and the OS Keychain, impossible for Chrome/Edge on Windows (app-bound encryption), and a fresh browser carrying those cookies still lands on Verification.
+- **Importing cookies from the user's everyday browser.** Blocked by agent sandboxes and the OS Keychain, impossible for Chrome/Edge on Windows (app-bound encryption), and a fresh browser carrying those cookies still lands on Verification. (Cookies a douyin-cli Profile got from its own Login do carry over to a fresh Profile: see ADR 0002.)
 - **Reading the rendered page (DOM).** Fewer fields than the JSON and breaks on every redesign.
 
 ## Consequences

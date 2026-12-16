@@ -25,8 +25,9 @@ def home(tmp_path: Path) -> Path:
     return h
 
 
-def run_cli(home: Path, *args: str) -> dict:
-    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+def run_cli(home: Path, *args: str, env: dict[str, str | None] | None = None) -> dict:
+    """Run the CLI with HOME at `home`; `env` overrides variables, None removes one."""
+    env = {k: v for k, v in {**os.environ, "HOME": str(home), "USERPROFILE": str(home), **(env or {})}.items() if v is not None}
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), *args], env=env, cwd=home, capture_output=True, text=True, timeout=120
     )
@@ -83,3 +84,16 @@ def test_text_without_a_douyin_link_is_rejected_before_anything_runs(home: Path)
     out = run_cli(home, "comments", "see https://example.com/video/1")
 
     assert out["error"]["code"] == "INVALID_URL"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Xvfb stands in for a screen only on Linux")
+def test_a_headed_read_with_no_screen_and_no_xvfb_says_how_to_install_it(home: Path, tmp_path: Path) -> None:
+    write_profile_cookies(home, name="sessionid", expires=datetime.now(UTC) + timedelta(days=30))
+    bare_path = tmp_path / "bin"  # a PATH with no Xvfb on it
+    bare_path.mkdir()
+
+    out = run_cli(home, "--headed", "read", "7123456789012345678", env={"DISPLAY": None, "PATH": str(bare_path)})
+
+    assert out["ok"] is False
+    assert out["error"]["code"] == "XVFB_MISSING"
+    assert "apt-get install -y xvfb" in out["error"]["hint"]

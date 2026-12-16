@@ -64,4 +64,4 @@ uv run <skill-dir>/scripts/douyin.py --proxy http://127.0.0.1:7890 read "<target
 ```
 
 - `--proxy <url>`: route Chrome and downloads through a proxy.
-- `--headed`: show the browser window while reading (debugging only).
+- `--headed`: show the browser window while reading (debugging only). On Linux with no display it runs on its own Xvfb ([install.md](install.md#linux-server--cloud-agent)).

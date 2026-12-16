@@ -86,7 +86,7 @@ douyin-cli/
     └── douyin-cli/
         ├── SKILL.md                      # Compact agent entry point & routing
         ├── references/
-        │   ├── install.md                # Setup, Chrome, upgrade, uninstall
+        │   ├── install.md                # Setup, Chrome, Linux servers, upgrade, uninstall
         │   ├── login.md                  # Signing in, the Profile, verification pages
         │   ├── usage.md                  # Full subcommands, JSON fields, transcription tips
         │   └── troubleshooting.md        # Error codes and common issues

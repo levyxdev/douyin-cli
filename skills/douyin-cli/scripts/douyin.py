@@ -20,9 +20,12 @@ import contextlib
 import json
 import os
 import re
+import select
+import shutil
 import sqlite3
+import subprocess
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -45,6 +48,8 @@ COMMENT_IDLE_SCROLLS = 3
 COMMENT_TAB_WAIT_MS = 8_000
 COMMENT_TAB_RE = re.compile(r"^评论\s*[(（]\d+[)）]$")
 LOGIN_TIMEOUT_S = 900
+XVFB_START_S = 10.0
+SCREEN = (1280, 900)  # the browser's viewport, and the virtual screen it sits on
 
 
 # --------------------------------------------------------------------------- output
@@ -510,7 +515,7 @@ def session_state(profile: Path = PROFILE_DIR) -> dict[str, Any]:
 
 CHROME_PATHS = {
     "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
-    "linux": ["/opt/google/chrome/chrome"],
+    "linux": ["/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"],
     "win32": [
         os.path.expandvars(r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe"),
         os.path.expandvars(r"%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe"),
@@ -538,6 +543,59 @@ def _browser_missing() -> CliError:
     )
 
 
+def _xvfb_missing() -> CliError:
+    return CliError(
+        "XVFB_MISSING",
+        "This command needs a browser window, but there is no display and Xvfb is not installed.",
+        "Ask the user to install Xvfb (`apt-get install -y xvfb`) and retry. See references/install.md.",
+    )
+
+
+@contextlib.contextmanager
+def virtual_display(*, headless: bool) -> Iterator[str | None]:
+    """The X display a headed Chrome should use: None when headless or a screen exists; else a private Xvfb's.
+
+    On Linux with no DISPLAY (a server or cloud container), starts Xvfb on a free display number
+    and stops it on exit.
+    """
+    if headless or not sys.platform.startswith("linux") or os.environ.get("DISPLAY"):
+        yield None
+        return
+    xvfb = shutil.which("Xvfb")
+    if not xvfb:
+        raise _xvfb_missing()
+    read_fd, write_fd = os.pipe()
+    try:
+        # -displayfd: Xvfb picks a free display number itself and writes it to the pipe once it is ready.
+        proc = subprocess.Popen(
+            [xvfb, "-displayfd", str(write_fd), "-screen", "0", f"{SCREEN[0]}x{SCREEN[1]}x24", "-nolisten", "tcp"],
+            pass_fds=(write_fd,),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    finally:
+        os.close(write_fd)
+    try:
+        number = b""
+        while not number.endswith(b"\n"):
+            if not select.select([read_fd], [], [], XVFB_START_S)[0]:
+                raise RuntimeError(f"Xvfb did not start within {XVFB_START_S:.0f}s")
+            chunk = os.read(read_fd, 16)
+            if not chunk:
+                raise RuntimeError(f"Xvfb exited before it was ready (exit code {proc.poll()})")
+            number += chunk
+        yield f":{number.decode().strip()}"
+    finally:
+        os.close(read_fd)
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
 def _profile_busy() -> CliError:
     return CliError(
         "PROFILE_BUSY",
@@ -547,24 +605,27 @@ def _profile_busy() -> CliError:
     )
 
 
-async def open_profile(pw: Any, *, headless: bool, proxy: str | None) -> Any:
-    """Launch Chrome on the Profile, falling back to bundled Chromium."""
+async def open_profile(pw: Any, *, headless: bool, proxy: str | None, display: str | None = None) -> Any:
+    """Launch Chrome on the Profile, falling back to bundled Chromium; `display` is an X display to show it on."""
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     opts: dict[str, Any] = {
         "headless": headless,
-        "chromium_sandbox": True,  # Playwright turns Chrome's sandbox off unless asked
+        # Playwright turns Chrome's sandbox off unless asked; Chrome refuses to start sandboxed as root (containers).
+        "chromium_sandbox": not (sys.platform.startswith("linux") and os.geteuid() == 0),
         "locale": "zh-CN",
-        "viewport": {"width": 1280, "height": 900},
+        "viewport": {"width": SCREEN[0], "height": SCREEN[1]},
     }
     if proxy:
         opts["proxy"] = {"server": proxy}
-    channels = ["chrome", None] if find_chrome() else [None, "chrome"]
+    if display:
+        opts["env"] = {**os.environ, "DISPLAY": display}
+    chrome = find_chrome()
+    # The installed Chrome first, at the path found (Playwright's own "chrome" channel knows only one path per OS).
+    launches: list[dict[str, Any]] = [{"executable_path": chrome}, {}] if chrome else [{}, {"channel": "chrome"}]
     last: Exception | None = None
-    for channel in channels:
+    for launch in launches:
         try:
-            if channel:
-                return await pw.chromium.launch_persistent_context(str(PROFILE_DIR), channel=channel, **opts)
-            return await pw.chromium.launch_persistent_context(str(PROFILE_DIR), **opts)
+            return await pw.chromium.launch_persistent_context(str(PROFILE_DIR), **launch, **opts)
         except Exception as exc:  # noqa: BLE001 - classify Playwright's launch failures below
             msg = str(exc)
             if "ProcessSingleton" in msg or "SingletonLock" in msg or "profile directory is already in use" in msg:
@@ -729,20 +790,21 @@ async def fetch_post(
     """Open the Post in the Profile; return (post, comments or None, result of `then`)."""
     from playwright.async_api import async_playwright
 
-    async with async_playwright() as pw:
-        ctx = await open_profile(pw, headless=headless, proxy=proxy)
-        try:
-            page = PostPage(ctx, post_id)
-            post = parse_post(await page.open(url), page.post_id or "")
-            got = None
-            if comments > 0 and not post["stats"]["comment_count"]:
-                got = parse_comments([], post["post_id"], comments)
-            elif comments > 0:
-                got = parse_comments(await page.collect_comments(comments), post["post_id"], comments)
-            extra = await then(ctx, post) if then else None
-            return post, got, extra
-        finally:
-            await ctx.close()
+    with virtual_display(headless=headless) as display:
+        async with async_playwright() as pw:
+            ctx = await open_profile(pw, headless=headless, proxy=proxy, display=display)
+            try:
+                page = PostPage(ctx, post_id)
+                post = parse_post(await page.open(url), page.post_id or "")
+                got = None
+                if comments > 0 and not post["stats"]["comment_count"]:
+                    got = parse_comments([], post["post_id"], comments)
+                elif comments > 0:
+                    got = parse_comments(await page.collect_comments(comments), post["post_id"], comments)
+                extra = await then(ctx, post) if then else None
+                return post, got, extra
+            finally:
+                await ctx.close()
 
 
 # --------------------------------------------------------------------------- download

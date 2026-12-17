@@ -4,6 +4,7 @@
 # dependencies = [
 #   "httpx>=0.27.0",
 #   "playwright>=1.49",
+#   "tzdata",
 # ]
 # ///
 """Read-only Douyin reader for AI agents.
@@ -25,11 +26,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -40,11 +42,16 @@ POST_ID_RE = re.compile(r"^\d{15,22}$")
 URL_PATHS = {"video": "video", "gallery": "note", "article": "article"}  # where douyin.com shows each kind of Post
 POST_PATH_RE = re.compile(r"/(?:video|note|article)/(\d{15,22})")
 SESSION_COOKIES = ("sessionid", "sessionid_ss")
+ACCOUNT_TABS = {
+    "likes": ("like", "aweme/favorite", "Posts you liked"),
+    "favorites": ("favorite_collection", "aweme/listcollection", "Posts you saved"),
+    "recommendations": ("recommend", "familiar/recommend/feed", "Posts you recommended to others"),
+    "posts": ("post", "aweme/post", "Posts you published"),
+}
 MAX_COMMENTS = 200
 PAGE_TIMEOUT_MS = 45_000
 DETAIL_WAIT_S = 20.0
 EMBED_AFTER_S = 1.5  # look for embedded data once the API has had a moment to answer
-COMMENT_IDLE_SCROLLS = 3
 COMMENT_TAB_WAIT_MS = 8_000
 COMMENT_TAB_RE = re.compile(r"^评论\s*[(（]\d+[)）]$")
 LOGIN_TIMEOUT_S = 900
@@ -86,13 +93,31 @@ def not_signed_in() -> CliError:
 def verification_required() -> CliError:
     return CliError(
         "VERIFICATION_REQUIRED",
-        "Douyin showed a verification page instead of the post.",
+        "Douyin showed a verification page.",
         "Stop retrying. Run `login` in the user's own terminal; the user completes the verification in the window, "
         "closes it, then retry once. See references/login.md.",
     )
 
 
 # --------------------------------------------------------------------------- input
+
+
+PageRange = tuple[int, int]
+PAGE_HELP = "Native batch N or inclusive A-B, starting at 1 (default 1)."
+
+
+def page_range(raw: str) -> PageRange:
+    if re.fullmatch(r"[1-9][0-9]*(?:-[1-9][0-9]*)?", raw):
+        start, _, end = raw.partition("-")
+        if int(start) <= int(end or start):
+            return int(start), int(end or start)
+    raise argparse.ArgumentTypeError(PAGE_HELP)
+
+
+def beijing_midnight(raw: str) -> float:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw):
+        raise argparse.ArgumentTypeError("Expected YYYY-MM-DD")
+    return datetime.fromisoformat(raw).replace(tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()
 
 
 def extract_target(raw_input: str) -> tuple[str | None, str | None]:
@@ -187,18 +212,20 @@ def _json_field(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _article(a: dict[str, Any]) -> dict[str, Any] | None:
+def _article(a: dict[str, Any], *, partial: bool = False) -> dict[str, Any] | None:
     """An Article's title, body, poster and pictures; None for any other Post."""
     info = a.get("article_info")
     if not isinstance(info, dict):
-        return None
+        if not partial or a.get("aweme_type") != 163:
+            return None
+        info = {}
     markdown = _json_field(info.get("article_content")).get("markdown")
-    if not isinstance(markdown, str):
+    if not partial and not isinstance(markdown, str):
         return None
     page_extras = _json_field(info.get("fe_data"))
     return {
         "title": info.get("article_title") or "",
-        "markdown": BR_SPACER_RE.sub("", markdown),
+        "markdown": BR_SPACER_RE.sub("", markdown) if isinstance(markdown, str) else None,
         "read_time_s": page_extras.get("read_time_second"),
         "poster": _urls(page_extras.get("head_poster_list")),
         # Unconfirmed against a real Article with pictures; assumed shaped like its poster.
@@ -220,13 +247,33 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     if not isinstance(a, dict) or not a.get("aweme_id"):
         reason = ((detail.get("filter_detail") or {}).get("filter_reason")) or "Douyin returned no post"
         raise post_unavailable(post_id, str(reason))
+    reason = unavailable_reason(a)
+    if reason:
+        raise post_unavailable(post_id, reason)
+    return post_fields(a, partial=False)
+
+
+def unavailable_reason(a: dict) -> str | None:
     status = a.get("status") or {}
     if status.get("is_delete"):
-        raise post_unavailable(post_id, "deleted")
-    if status.get("private_status"):
-        raise post_unavailable(post_id, "private")
+        return "deleted"
+    if any(status.get(k) for k in ("private_status", "is_private", "self_see", "part_see")):
+        return "private"
+    if (
+        not a
+        or status.get("is_prohibited")
+        or status.get("is_unavailable")
+        or a.get("is_unavailable")
+        or a.get("filter_detail")
+        or a.get("is_available") is False
+    ):
+        return "unavailable"
+    return None
 
-    article = _article(a)
+
+def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
+    """Use the same allowlist for details and sparse list entries."""
+    article = _article(a, partial=partial)
     images = [
         {"urls": _urls(img), "width": img.get("width"), "height": img.get("height")}
         for img in ((article["pictures"] if article else a.get("images")) or [])
@@ -234,8 +281,15 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     ]
     video = a.get("video") or {}
     duration = a.get("duration") or video.get("duration")
-    kind = "article" if article else "gallery" if images else "video"
-    if kind == "video" and not video.get("bit_rate") and not duration:
+    source = a.get("aweme_type")
+    kind = None
+    if article:
+        kind = "article"
+    elif images or (partial and source == 68):
+        kind = "gallery"
+    elif video.get("bit_rate") or duration or (partial and source == 0):
+        kind = "video"
+    elif not partial:
         # Neither a gallery nor an Article, and no video stream: a kind of Post this tool does not know yet.
         raise CliError(
             "UNSUPPORTED_POST",
@@ -251,28 +305,37 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     author = a.get("author") or {}
     stats = a.get("statistics") or {}
 
-    return {
-        "post_id": str(a["aweme_id"]),
-        "url": f"https://www.douyin.com/{URL_PATHS[kind]}/{a['aweme_id']}",
+    post_id = str(a["aweme_id"]) if a.get("aweme_id") else None
+
+    def text_value(data: dict, key: str) -> str | None:
+        return data.get(key) if partial else data.get(key) or ""
+
+    post: dict[str, Any] = {
+        "post_id": post_id,
+        "url": f"https://www.douyin.com/{URL_PATHS[kind]}/{post_id}" if kind and post_id else None,
         "type": kind,
-        "title": (article and article["title"]) or a.get("item_title") or "",
-        "desc": a.get("desc") or "",
-        "hashtags": [t["hashtag_name"] for t in (a.get("text_extra") or []) if t.get("hashtag_name")],
-        "ocr_text": (a.get("seo_info") or {}).get("ocr_content") or "",
+        "title": (article and article["title"]) or text_value(a, "item_title"),
+        "desc": text_value(a, "desc"),
+        "hashtags": [t["hashtag_name"] for t in (a.get("text_extra") or []) if isinstance(t, dict) and t.get("hashtag_name")]
+        if not partial or "text_extra" in a
+        else None,
+        "ocr_text": text_value(a.get("seo_info") or {}, "ocr_content"),
         "create_time": _iso(a.get("create_time")),
         "duration_ms": duration if kind == "video" else None,
-        "region": a.get("region") or "",
+        "region": text_value(a, "region"),
         "author": {
-            "nickname": author.get("nickname") or "",
-            "uid": str(author.get("uid") or ""),
-            "sec_uid": author.get("sec_uid") or "",
-            "unique_id": author.get("unique_id") or "",
-        },
+            "nickname": text_value(author, "nickname"),
+            "uid": str(author["uid"]) if author.get("uid") else (None if partial else ""),
+            "sec_uid": text_value(author, "sec_uid"),
+            "unique_id": text_value(author, "unique_id"),
+        }
+        if author or not partial
+        else None,
         "stats": {
-            "digg_count": stats.get("digg_count", 0),
-            "comment_count": stats.get("comment_count", 0),
-            "collect_count": stats.get("collect_count", 0),
-            "share_count": stats.get("share_count", 0),
+            "digg_count": stats.get("digg_count", None if partial else 0),
+            "comment_count": stats.get("comment_count", None if partial else 0),
+            "collect_count": stats.get("collect_count", None if partial else 0),
+            "share_count": stats.get("share_count", None if partial else 0),
         },
         "article": {"markdown": article["markdown"], "read_time_s": article["read_time_s"]} if article else None,
         "mix": {"id": mix.get("mix_id") or "", "name": mix.get("mix_name") or ""} if mix.get("mix_id") else None,
@@ -283,42 +346,102 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
             "music": {"title": music.get("title") or "", "urls": music_urls} if music_urls else None,
         },
     }
-
-
-def parse_comments(pages: list[dict[str, Any]], post_id: str, limit: int) -> dict[str, Any]:
-    """Merge comment/list pages in arrival order, dropping repeats, up to `limit`."""
-    seen: set[str] = set()
-    comments: list[dict[str, Any]] = []
-    total = None
-    has_more = False
-    for page in pages:
-        if total is None and page.get("total") is not None:
-            total = page.get("total")
-        has_more = bool(page.get("has_more"))
-        for item in page.get("comments") or []:
-            cid = str(item.get("cid") or "")
-            if not cid or cid in seen:
-                continue
-            seen.add(cid)
-            user = item.get("user") or {}
-            comments.append(
-                {
-                    "cid": cid,
-                    "text": item.get("text") or "",
-                    "author": user.get("nickname") or "",
-                    "author_uid": str(user.get("uid") or ""),
-                    "digg_count": item.get("digg_count", 0),
-                    "reply_count": item.get("reply_comment_total", 0),
-                    "create_time": _iso(item.get("create_time")),
-                    "ip_label": item.get("ip_label") or "",
-                }
+    if partial:
+        missing = [name for name in ("post_id", "author", "create_time", "desc") if post[name] is None]
+        if not stats:
+            missing.append("statistics")
+        if kind == "video" and not post["media"]["video"]:
+            missing.append("video")
+        if kind == "gallery" and not images:
+            missing.append("images")
+        if article and not article["markdown"]:
+            missing.append("article text")
+        if not kind or missing:
+            post["aweme_type"] = source
+            post["error"] = (
+                {"code": "INCOMPLETE_POST", "message": "Missing " + ", ".join(missing)}
+                if kind
+                else {"code": "UNSUPPORTED_POST", "message": "Unknown Post type"}
             )
+    return post
+
+
+SUMMARY_FIELDS = ("post_id", "url", "type", "title", "desc", "author", "stats", "create_time", "duration_ms", "hashtags")
+
+
+def selected_items(pages: list[dict], selection: PageRange, field: str, id_field: str) -> Iterator[dict]:
+    """Count IDs from earlier batches without moving any later item into their place."""
+    first, last = selection
+    seen: set[str] = set()
+    for index, batch in enumerate(pages[:last], 1):
+        for item in batch.get(field) or []:
+            item = item if isinstance(item, dict) else {}
+            key = str(item.get(id_field) or "")
+            if key:
+                if key in seen:
+                    continue
+                seen.add(key)
+            if index >= first:
+                yield item
+
+
+def more_after(pages: list[dict], last: int) -> bool:
+    return len(pages) > last or bool(pages and pages[-1].get("has_more"))
+
+
+def parse_list(
+    pages: list[dict], selection: PageRange = (1, 1), *, full: bool = False, my_posts: bool = False, since: float | None = None
+) -> dict:
+    posts, skipped = [], []
+    for item in selected_items(pages, selection, "aweme_list", "aweme_id"):
+        reason = unavailable_reason(item)
+        if reason:
+            skipped.append({"post_id": str(item["aweme_id"]) if item.get("aweme_id") else None, "reason": reason})
+            continue
+        if since is not None:
+            created = item.get("create_time")
+            if not isinstance(created, int | float) or created <= 0:
+                skipped.append({"post_id": item.get("aweme_id"), "reason": "missing publication time"})
+                continue
+            if created < since:
+                continue
+        post = post_fields(item, partial=True)
+        if my_posts:
+            plays = (item.get("statistics") or {}).get("play_count")
+            post["stats"]["play_count"] = plays if type(plays) is int and plays >= 0 else None
+        posts.append(post if full else {k: post[k] for k in (*SUMMARY_FIELDS, "aweme_type", "error") if k in post})
+    return {"returned": len(posts), "posts": posts, "has_more": more_after(pages, selection[1]), "skipped": skipped}
+
+
+def parse_comments(pages: list[dict], post_id: str, limit: int | None = None, selection: PageRange = (1, 1)) -> dict[str, Any]:
+    """Select complete batches by default, or a count across batches when explicitly requested."""
+    if limit is not None:
+        selection = (1, len(pages))
+    comments = []
+    total = next((p["total"] for p in pages if p.get("total") is not None), None)
+    for item in selected_items(pages, selection, "comments", "cid"):
+        cid = str(item.get("cid") or "")
+        if not cid:
+            continue
+        user = item.get("user") or {}
+        comments.append(
+            {
+                "cid": cid,
+                "text": item.get("text") or "",
+                "author": user.get("nickname") or "",
+                "author_uid": str(user.get("uid") or ""),
+                "digg_count": item.get("digg_count", 0),
+                "reply_count": item.get("reply_comment_total", 0),
+                "create_time": _iso(item.get("create_time")),
+                "ip_label": item.get("ip_label") or "",
+            }
+        )
     returned = comments[:limit]
     return {
         "post_id": post_id,
         "total": total,
         "returned": len(returned),
-        "has_more": has_more or len(comments) > limit,
+        "has_more": more_after(pages, selection[1]) or len(comments) > len(returned),
         "comments": returned,
     }
 
@@ -643,6 +766,111 @@ async def open_profile(pw: Any, *, headless: bool, proxy: str | None, display: s
     raise _browser_missing() from last
 
 
+@contextlib.asynccontextmanager
+async def profile_context(*, headless: bool, proxy: str | None) -> AsyncIterator[Any]:
+    from playwright.async_api import async_playwright
+
+    with virtual_display(headless=headless) as display:
+        async with async_playwright() as pw:
+            ctx = await open_profile(pw, headless=headless, proxy=proxy, display=display)
+            try:
+                yield ctx
+            finally:
+                await ctx.close()
+
+
+async def check_access(page: Any) -> None:
+    # Every page loads an invisible verification frame. Only check the page itself.
+    title = await page.title()
+    if "验证码" in title or "verifycenter" in page.url:
+        raise verification_required()
+    if urlparse(page.url).path.startswith("/login") or "登录抖音" in title:
+        raise not_signed_in()
+
+
+def batch_failure(field: str) -> CliError:
+    return CliError(
+        "FETCH_FAILED",
+        f"Could not load the next {field} batch.",
+        "Check the network or --proxy and retry once. See references/troubleshooting.md.",
+    )
+
+
+class BatchStream:
+    """Queue responses at header arrival so asynchronous body reads keep the browser's order."""
+
+    def __init__(self, field: str, id_field: str) -> None:
+        self.field = field
+        self.id_field = id_field
+        self.responses: asyncio.Queue[Any] = asyncio.Queue()
+        self.pages: list[dict] = []
+        self.seen: set[tuple] = set()
+
+    def append(self, body: dict) -> None:
+        ids = tuple(str(row.get(self.id_field) or "") for row in body.get(self.field) or [] if isinstance(row, dict))
+        key = (body.get("cursor", body.get("max_cursor")), ids)
+        if key not in self.seen:
+            self.seen.add(key)
+            self.pages.append(body)
+
+    async def receive(self) -> None:
+        response = await self.responses.get()
+        if response.status == 401:
+            raise not_signed_in()
+        if not response.ok:
+            raise batch_failure(self.field)
+        body = await response.json()
+        if not isinstance(body, dict):
+            raise batch_failure(self.field)
+        message = str(body.get("status_msg") or "")
+        if "登录" in message or "login" in message.lower():
+            raise not_signed_in()
+        if "验证" in message or body.get("verify_center_decision_conf"):
+            raise verification_required()
+        if (
+            body.get("status_code", 0) != 0
+            or body.get("has_more") not in (0, 1)
+            or self.field not in body
+            or not isinstance(body[self.field], list | None)
+        ):
+            raise batch_failure(self.field)
+        self.append(body)
+
+    def needs_more(self, last: int, limit: int | None) -> bool:
+        if not self.pages:
+            return True
+        if not self.pages[-1]["has_more"]:
+            return False
+        if limit is None:
+            return len(self.pages) < last
+        ids = {str(c["cid"]) for p in self.pages for c in p.get("comments") or [] if c.get("cid")}
+        return len(ids) < limit
+
+    async def collect(self, page: Any, last: int, limit: int | None = None) -> list[dict]:
+        while True:
+            try:
+                async with asyncio.timeout(DETAIL_WAIT_S):
+                    while not self.responses.empty():
+                        await self.receive()
+                    await check_access(page)
+                    if not self.responses.empty():
+                        continue
+                    if not self.needs_more(last, limit):
+                        return self.pages
+                    before = len(self.pages)
+                    if before:
+                        await page.mouse.move(1100 if self.field == "comments" else 640, 600)
+                        if self.responses.empty():
+                            await page.mouse.wheel(0, 4000)
+                    while len(self.pages) == before:
+                        await self.receive()
+            except Exception as exc:  # noqa: BLE001 - classify unreadable or missing browser responses
+                await check_access(page)
+                if isinstance(exc, CliError):
+                    raise
+                raise batch_failure(self.field) from exc
+
+
 class PostPage:
     """One Post opened in the Profile; collects the JSON the page fetches for it."""
 
@@ -650,9 +878,7 @@ class PostPage:
         self.ctx = ctx
         self.post_id = post_id
         self.details: dict[str, dict[str, Any]] = {}
-        self.comment_pages: dict[str, list[dict[str, Any]]] = {}
-        self._new_comment_page = asyncio.Event()
-        self._api_comment_pages = 0
+        self.comments: dict[str, BatchStream] = {}
         self.page: Any = None
 
     async def _on_response(self, resp: Any) -> None:
@@ -663,18 +889,15 @@ class PostPage:
         if not (is_detail or is_comments):
             return
         aweme_id = parse_qs(parsed.query).get("aweme_id", [""])[0]
+        if is_comments:
+            self.comments.setdefault(aweme_id, BatchStream("comments", "cid")).responses.put_nowait(resp)
+            return
         try:
             body = await resp.json()
-        except Exception:  # noqa: BLE001 - a body we cannot read is a page we did not get
+        except Exception:  # noqa: BLE001 - the detail may instead be embedded in the page
             return
-        if not isinstance(body, dict):
-            return
-        if is_detail:
+        if isinstance(body, dict):
             self.details.setdefault(aweme_id, body)
-        else:
-            self.comment_pages.setdefault(aweme_id, []).append(body)
-            self._api_comment_pages += 1
-            self._new_comment_page.set()
 
     async def open(self, url: str) -> dict[str, Any]:
         """Navigate and return the Post's aweme/detail response."""
@@ -701,8 +924,7 @@ class PostPage:
                     return embedded
             await asyncio.sleep(0.25 if loop.time() < start + EMBED_AFTER_S else 1.0)
 
-        if await self._shows_verification():
-            raise verification_required()
+        await check_access(self.page)
         if not self.post_id:
             raise CliError(
                 "POST_UNAVAILABLE",
@@ -729,91 +951,53 @@ class PostPage:
         if not node:
             return None
         first = embedded_comment_page(node)
-        if first and first["comments"]:
-            self.comment_pages.setdefault(self.post_id, []).insert(0, first)
-            self._new_comment_page.set()
+        if first and self.post_id:
+            self.comments.setdefault(self.post_id, BatchStream("comments", "cid")).append(first)
         return embedded_detail(node)
 
-    async def _open_comment_tab(self) -> None:
-        """Some layouts open the side panel on 相关推荐; switch it to 评论(N) so scrolling loads comments."""
-        tab = self.page.get_by_text(COMMENT_TAB_RE).first
-        try:
-            await tab.wait_for(state="visible", timeout=COMMENT_TAB_WAIT_MS)  # it renders after the post itself
-            self._new_comment_page.clear()
-            await tab.click(timeout=3000)
-            await asyncio.wait_for(self._new_comment_page.wait(), timeout=3)
-        except Exception:  # noqa: BLE001 - no tab, or it loaded nothing: scrolling still runs
-            pass
-
-    async def _shows_verification(self) -> bool:
-        # Every Douyin page loads an invisible risk-control frame (rmc-nocaptcha), so frames prove nothing;
-        # the verification page announces itself in its title or URL.
-        try:
-            title = await self.page.title()
-        except Exception:  # noqa: BLE001
-            return False
-        return "验证码" in title or "verifycenter" in self.page.url
-
-    async def collect_comments(self, limit: int) -> list[dict[str, Any]]:
-        """Scroll the comment list until `limit` comments, the end, or it stops loading."""
+    async def collect_comments(self, limit: int | None, selection: PageRange, count: int | None) -> list[dict]:
         assert self.post_id and self.page
-        pages = self.comment_pages.setdefault(self.post_id, [])
+        stream = self.comments.setdefault(self.post_id, BatchStream("comments", "cid"))
+        if self.post_id in self.details:
+            # A detail response and the embedded first batch can coexist.
+            await self._embedded()
+        if not stream.pages and stream.responses.empty() and count == 0:
+            return []
+        last = selection[1]
+        if stream.needs_more(last, limit) and stream.responses.empty():
+            # Some layouts start on related Posts. Switch to 评论(N) only when necessary.
+            from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-        def count() -> int:
-            return len({c.get("cid") for p in pages for c in (p.get("comments") or [])})
-
-        def exhausted() -> bool:
-            return bool(pages) and not pages[-1].get("has_more")
-
-        # The first page arrives on its own (or embedded in the page); give it a moment.
-        if not pages:
-            try:
-                await asyncio.wait_for(self._new_comment_page.wait(), timeout=5)
-            except TimeoutError:
-                pass
-        if count() < limit and not exhausted() and not self._api_comment_pages:
-            await self._open_comment_tab()
-        idle = 0
-        while count() < limit and not exhausted() and idle < COMMENT_IDLE_SCROLLS:
-            self._new_comment_page.clear()
-            before = len(pages)
-            await self.page.mouse.move(1100, 600)
-            await self.page.mouse.wheel(0, 4000)
-            try:
-                await asyncio.wait_for(self._new_comment_page.wait(), timeout=3)
-            except TimeoutError:
-                pass
-            idle = 0 if len(pages) > before else idle + 1
-        return pages
+            tab = self.page.get_by_text(COMMENT_TAB_RE).first
+            with contextlib.suppress(PlaywrightTimeout):
+                await tab.wait_for(state="visible", timeout=COMMENT_TAB_WAIT_MS)
+                if stream.responses.empty():
+                    await tab.click(timeout=3000)
+        return await stream.collect(self.page, last, limit)
 
 
 async def fetch_post(
     url: str,
     post_id: str | None,
     *,
-    comments: int,
+    comments: int | None,
+    selection: PageRange = (1, 1),
     headless: bool,
     proxy: str | None,
     then: Callable[[Any, dict[str, Any]], Awaitable[Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, Any]:
     """Open the Post in the Profile; return (post, comments or None, result of `then`)."""
-    from playwright.async_api import async_playwright
-
-    with virtual_display(headless=headless) as display:
-        async with async_playwright() as pw:
-            ctx = await open_profile(pw, headless=headless, proxy=proxy, display=display)
-            try:
-                page = PostPage(ctx, post_id)
-                post = parse_post(await page.open(url), page.post_id or "")
-                got = None
-                if comments > 0 and not post["stats"]["comment_count"]:
-                    got = parse_comments([], post["post_id"], comments)
-                elif comments > 0:
-                    got = parse_comments(await page.collect_comments(comments), post["post_id"], comments)
-                extra = await then(ctx, post) if then else None
-                return post, got, extra
-            finally:
-                await ctx.close()
+    async with profile_context(headless=headless, proxy=proxy) as ctx:
+        page = PostPage(ctx, post_id)
+        detail = await page.open(url)
+        post = parse_post(detail, page.post_id or "")
+        got = None
+        if comments != 0:
+            count = (detail["aweme_detail"].get("statistics") or {}).get("comment_count")
+            pages = await page.collect_comments(comments, selection, count)
+            got = parse_comments(pages, post["post_id"], comments, selection)
+        extra = await then(ctx, post) if then else None
+        return post, got, extra
 
 
 # --------------------------------------------------------------------------- download
@@ -995,10 +1179,28 @@ def require_session() -> None:
         raise not_signed_in()
 
 
+async def cmd_list(args: argparse.Namespace) -> dict[str, Any]:
+    require_session()
+    tab, endpoint, _ = ACCOUNT_TABS[args.command]
+    async with profile_context(headless=not args.headed, proxy=args.proxy) as ctx:
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        batches = BatchStream("aweme_list", "aweme_id")
+
+        def capture(response: Any) -> None:
+            url = urlparse(response.url)
+            if url.hostname == "www.douyin.com" and url.path.rstrip("/") == f"/aweme/v1/web/{endpoint}":
+                batches.responses.put_nowait(response)
+
+        page.on("response", capture)
+        await page.goto(f"{DOUYIN_HOME}user/self?showTab={tab}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+        pages = await batches.collect(page, args.page[1])
+        return parse_list(pages, args.page, full=args.full, my_posts=args.command == "posts", since=getattr(args, "since", None))
+
+
 async def cmd_read(args: argparse.Namespace) -> dict[str, Any]:
     url, post_id = resolve_target(args.target)
     require_session()
-    limit = max(0, min(args.comments, MAX_COMMENTS))
+    limit = None if args.comments is None else max(0, min(args.comments, MAX_COMMENTS))
     post, comments, _ = await fetch_post(url, post_id, comments=limit, headless=not args.headed, proxy=args.proxy)
     return {"post": post, **({"comments": comments} if comments is not None else {})}
 
@@ -1006,8 +1208,8 @@ async def cmd_read(args: argparse.Namespace) -> dict[str, Any]:
 async def cmd_comments(args: argparse.Namespace) -> dict[str, Any]:
     url, post_id = resolve_target(args.target)
     require_session()
-    limit = max(1, min(args.limit, MAX_COMMENTS))
-    _, comments, _ = await fetch_post(url, post_id, comments=limit, headless=not args.headed, proxy=args.proxy)
+    limit = None if args.limit is None else max(1, min(args.limit, MAX_COMMENTS))
+    _, comments, _ = await fetch_post(url, post_id, comments=limit, selection=args.page, headless=not args.headed, proxy=args.proxy)
     return comments or parse_comments([], post_id or "", limit)
 
 
@@ -1034,6 +1236,7 @@ async def cmd_download(args: argparse.Namespace) -> dict[str, Any]:
 COMMANDS: dict[str, Callable[[argparse.Namespace], Any]] = {
     "status": cmd_status,
     "login": cmd_login,
+    **dict.fromkeys(ACCOUNT_TABS, cmd_list),
     "read": cmd_read,
     "comments": cmd_comments,
     "download": cmd_download,
@@ -1054,14 +1257,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_login = sub.add_parser("login", help="Open a window on the Profile for the user to sign in or pass verification.")
     p_login.add_argument("--timeout", type=int, default=LOGIN_TIMEOUT_S, help="Seconds to wait for the window to close.")
 
+    for name, (_, _, help_text) in ACCOUNT_TABS.items():
+        listing = sub.add_parser(name, help=help_text, description=help_text)
+        listing.add_argument("--page", type=page_range, default=(1, 1), metavar="N|A-B", help=PAGE_HELP)
+        if name == "posts":
+            listing.add_argument(
+                "--since",
+                type=beijing_midnight,
+                metavar="YYYY-MM-DD",
+                help="Only Posts published from midnight in Asia/Shanghai on the selected pages.",
+            )
+        listing.add_argument("--full", action="store_true", help="Include available Media and Article content from the list.")
+
     target_help = "Douyin Share Text, URL, or 19-digit Post ID."
     p_read = sub.add_parser("read", help="Post metadata plus the first comments.")
     p_read.add_argument("target", help=target_help)
-    p_read.add_argument("--comments", type=int, default=20, help=f"Comments to include, 0 to skip (default 20, max {MAX_COMMENTS}).")
+    p_read.add_argument("--comments", type=int, help=f"Count instead of the first native batch (0 to skip, max {MAX_COMMENTS}).")
 
     p_comments = sub.add_parser("comments", help="Top-level comments of a Post.")
     p_comments.add_argument("target", help=target_help)
-    p_comments.add_argument("--limit", type=int, default=20, help=f"Comments to return (default 20, max {MAX_COMMENTS}).")
+    selection = p_comments.add_mutually_exclusive_group()
+    selection.add_argument("--page", type=page_range, default=(1, 1), metavar="N|A-B", help=PAGE_HELP)
+    selection.add_argument("--limit", type=int, help=f"Count instead of the first native batch (max {MAX_COMMENTS}).")
 
     p_dl = sub.add_parser("download", help="Download the Post's watermark-free video or gallery images.")
     p_dl.add_argument("target", help=target_help)

@@ -1,0 +1,261 @@
+"""Exercise CLI JSON offline with a Playwright page replaying sanitized browser traffic."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from playwright.async_api import BrowserType
+from test_cli import write_profile_cookies
+
+from conftest import fixture, load_douyin
+
+WEB = "https://www.douyin.com/aweme/v1/web/"
+PID = "7000000000000000001"
+
+
+def response(path, body, status=200):
+    return SimpleNamespace(
+        url=path if path.startswith("https") else WEB + path, json=AsyncMock(return_value=body), status=status, ok=status == 200
+    )
+
+
+class Replay:
+    def __init__(self):
+        self.pages = [self]
+        self.visited = []
+        self.events = {}
+        self.initial = []
+        self.scrolls = []
+        self.mouse = SimpleNamespace(move=AsyncMock(), wheel=self.wheel)
+        self.close = AsyncMock()
+        self.title = AsyncMock(return_value="抖音")
+
+    def on(self, name, callback):
+        self.events[name] = callback
+
+    async def deliver(self, responses):
+        for r in responses:
+            result = self.events["response"](r)
+            if inspect.isawaitable(result):
+                await result
+
+    async def goto(self, url, **kwargs):
+        self.url = url
+        self.visited.append(url)
+        await self.deliver(self.initial)
+
+    async def wheel(self, x, y):
+        await self.deliver(self.scrolls.pop(0))
+
+
+@pytest.fixture
+def cli(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    write_profile_cookies(tmp_path, name="sessionid", expires=datetime.now(UTC) + timedelta(days=1))
+    browser = Replay()
+    monkeypatch.setattr(BrowserType, "launch_persistent_context", AsyncMock(return_value=browser))
+    douyin = load_douyin()
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["douyin.py", *args])
+        with pytest.raises(SystemExit):
+            douyin.main()
+        return json.loads(capsys.readouterr().out)
+
+    return browser, run
+
+
+@pytest.mark.parametrize(
+    ("command", "tab", "path"),
+    [
+        ("likes", "like", "aweme/favorite/"),
+        ("favorites", "favorite_collection", "aweme/listcollection/"),
+        ("recommendations", "recommend", "familiar/recommend/feed/"),
+        ("posts", "post", "aweme/post/"),
+    ],
+)
+def test_only_the_requested_tab_supplies_summaries(cli, command, tab, path):
+    browser, run = cli
+    unrelated = {"aweme_list": [fixture("detail_gallery.json")["aweme_detail"]], "has_more": 0}
+    video = fixture("detail_video.json")["aweme_detail"]
+    browser.initial = [
+        response("https://www.douyin.com/aweme/v2/web/module/feed/", unrelated),
+        response("aweme/post/" if command != "posts" else "aweme/favorite/", unrelated),
+        response(path, {"aweme_list": [video], "max_cursor": 18, "has_more": 1}),
+    ]
+    out = run(command)
+    assert out["ok"], out
+    data = out["data"]
+    assert browser.visited == ["https://www.douyin.com/user/self?showTab=" + tab]
+    assert data["returned"] == 1 and data["has_more"] is True
+    (post,) = data["posts"]
+    assert post["post_id"] == PID
+    assert set(post) == {"post_id", "url", "type", "title", "desc", "author", "stats", "create_time", "duration_ms", "hashtags"}
+
+
+def favorite(*posts, cursor=10, more=True):
+    return response("aweme/listcollection/", {"aweme_list": list(posts), "cursor": cursor, "has_more": more})
+
+
+@pytest.mark.parametrize(
+    ("selection", "types", "more"),
+    [
+        ([], ["video"], True),
+        (["--page", "2-3"], ["gallery", "article"], False),
+        (["--page", "3"], [], False),
+    ],
+)
+def test_native_pages_use_prefetch_once_and_stop_at_the_short_final_page(cli, selection, types, more):
+    browser, run = cli
+    video, gallery, article = [fixture(f"detail_{kind}.json")["aweme_detail"] for kind in ("video", "gallery", "article")]
+    browser.initial = [favorite(video), favorite(video), favorite(video, gallery, article, cursor=13, more=False)]
+    data = run("favorites", "--full", *selection)["data"]
+    assert [post["type"] for post in data["posts"]] == types
+    assert data["has_more"] is more
+    if "article" in types:
+        assert data["posts"][0]["media"]["images"]
+        assert data["posts"][1]["article"]["markdown"].startswith("事实证明")
+    assert len(browser.visited) == 1
+
+
+def test_wait_for_a_new_batch_after_scrolling_and_ignore_repeat_deliveries(cli):
+    browser, run = cli
+    video = fixture("detail_video.json")["aweme_detail"]
+    gallery = fixture("detail_gallery.json")["aweme_detail"]
+    browser.initial = [favorite(video)]
+    browser.scrolls = [[favorite(video), favorite(gallery, cursor=11, more=False)]]
+    data = run("favorites", "--page", "2-3")["data"]
+    assert [p["type"] for p in data["posts"]] == ["gallery"]
+    assert data["has_more"] is False
+    assert len(browser.visited) == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        ("http", "FETCH_FAILED"),
+        ("missing", "FETCH_FAILED"),
+        ("status", "FETCH_FAILED"),
+        ("login", "NOT_SIGNED_IN"),
+        ("challenge", "VERIFICATION_REQUIRED"),
+    ],
+)
+def test_failed_load_does_not_look_like_a_short_final_page(cli, failure, code):
+    browser, run = cli
+    browser.initial = [favorite(fixture("detail_video.json")["aweme_detail"])]
+    failed = favorite(cursor=20, more=False)
+    if failure == "http":
+        failed.status, failed.ok = 503, False
+    elif failure == "missing":
+        failed.json.side_effect = TimeoutError()
+    elif failure == "status":
+        failed.json.return_value = {"status_code": 1, "has_more": 0}
+    elif failure == "login":
+        failed.json.return_value = {"status_code": 8, "status_msg": "请先登录"}
+    else:
+        browser.title.return_value = "验证码中间页"
+    browser.scrolls = [[failed]]
+    out = run("favorites", "--page", "2")
+    assert out["error"]["code"] == code
+
+
+def test_only_my_posts_can_report_verified_plays_and_filter_at_beijing_midnight(cli):
+    browser, run = cli
+    video = fixture("detail_video.json")["aweme_detail"]
+    counts = [20, 0, None, -1, "3", 45]
+    rows = [
+        {
+            **video,
+            "aweme_id": str(int(PID) + i),
+            "create_time": 1796054399 + i,
+            "statistics": {"play_count": count} if count is not None else {},
+        }
+        for i, count in enumerate(counts)
+    ]
+    rows.append({**video, "create_time": None, "aweme_id": "7000000000000000100"})
+    browser.initial = [response("aweme/post/", {"aweme_list": rows, "has_more": True})]
+    data = run("posts", "--since", "2026-12-01")["data"]
+
+    assert data["posts"][0]["create_time"] == "2026-11-30T16:00:00+00:00"
+    assert [p["stats"]["play_count"] for p in data["posts"]] == [0, None, None, None, 45]
+    assert data["has_more"] is True
+    browser.initial = [favorite(*rows)]
+    assert "play_count" not in run("favorites")["data"]["posts"][0]["stats"]
+
+
+def comments_response(body, pid=PID):
+    return response(f"comment/list/?aweme_id={pid}", body)
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "count", "start"),
+    [
+        ("read", [], 5, "评论 0"),
+        ("comments", [], 5, "评论 0"),
+        ("comments", ["--page", "2-3"], 10, "评论 5"),
+        ("comments", ["--limit", "12"], 12, "评论 0"),
+        ("read", ["--comments", "6"], 6, "评论 0"),
+        ("read", ["--comments", "0"], 0, None),
+    ],
+)
+def test_comments_by_native_page_or_explicit_count(cli, command, args, count, start):
+    browser, run = cli
+    first, final, other = fixture("comment_pages.json")
+    final["has_more"] = 0
+    browser.initial = [
+        response(f"aweme/detail/?aweme_id={PID}", fixture("detail_video.json")),
+        comments_response(other, "7000000000000000003"),
+        comments_response(first),
+        comments_response(first),
+    ]
+    if count > 5:
+        browser.scrolls = [[comments_response(final)]]
+    data = run(command, PID, *args)["data"]
+    if count == 0:
+        assert "comments" not in data
+        return
+    result = data["comments"] if command == "read" else data
+    assert result["returned"] == count
+    assert result["comments"][0]["text"] == start
+    assert result["has_more"] is (start != "评论 5")
+
+
+def test_embedded_first_comments_lead_even_with_prefetched_api_detail(cli):
+    browser, run = cli
+    pid = "7000000000000000003"
+    detail = fixture("detail_gallery.json")
+    detail["aweme_detail"]["aweme_id"] = pid
+    browser.evaluate = AsyncMock(return_value=fixture("embedded_gallery.json"))
+    browser.initial = [
+        response(f"aweme/detail/?aweme_id={pid}", detail),
+        comments_response(fixture("comment_pages.json")[2], pid),
+    ]
+    data = run("read", pid)["data"]["comments"]
+    assert data["returned"] == 18
+    assert data["comments"][0]["text"] == "嵌入评论 0"
+    assert data["has_more"] is True
+
+
+def test_embedded_comments_count_later_batches_already_received(cli):
+    browser, run = cli
+    pid = "7000000000000000003"
+    detail = fixture("detail_gallery.json")
+    detail["aweme_detail"]["aweme_id"] = pid
+    chunks = fixture("embedded_gallery.json")
+    browser.evaluate = AsyncMock(return_value=[s.replace(r"\"total\": 62", r"\"total\": 20") for s in chunks])
+    final = fixture("comment_pages.json")[2]
+    final["has_more"] = 0
+    browser.initial = [
+        response(f"aweme/detail/?aweme_id={pid}", detail),
+        comments_response(final, pid),
+    ]
+    data = run("comments", pid, "--page", "2")["data"]
+    assert data["returned"] == 10
+    assert data["has_more"] is False

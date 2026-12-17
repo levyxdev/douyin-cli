@@ -20,7 +20,10 @@
 ## Common Issues
 
 ### Fewer comments than `total`
-`total` counts replies and folded comments too; `has_more: false` means every visible top-level comment was returned.
+`total` counts replies and folded comments too; `has_more: false` means no later batch is indicated. A page range can omit earlier comments.
+
+### A page contains fewer Posts than expected
+Douyin chooses each batch size. Look at `skipped` for excluded Posts and at each returned Post's `error` for missing data. A timeout while waiting for a requested batch raises `FETCH_FAILED`. An empty selection can also mean the range starts beyond the end or no Posts match `--since`.
 
 ### Comments come back empty though `comment_count > 0`
 The author may have restricted comments, or the session is flagged. Check `status`; if signed in, open the post with `--headed` to see what the page shows.

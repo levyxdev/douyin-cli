@@ -213,3 +213,42 @@ def test_an_article_poster_in_an_unexpected_shape_falls_back_to_the_video_cover(
     post = douyin.parse_post(detail, "7000000000000000004")
 
     assert post["media"]["cover"] == ["https://cdn.example/video_cover/0"]
+
+
+def test_lists_skip_restricted_posts_and_retain_partial_entries_without_raw_payloads() -> None:
+    video = fixture("detail_video.json")["aweme_detail"]
+    article = fixture("detail_article.json")["aweme_detail"]
+    del article["article_info"]["article_content"]
+    unknown = {"aweme_id": "7000000000000000005", "aweme_type": 999, "desc": "caption", "secret": "do not print"}
+    incomplete = {"aweme_id": "7000000000000000006", "aweme_type": 0, "duration": 1234}
+    restricted = [
+        {"aweme_id": str(index), "status": status}
+        for index, status in enumerate([{"private_status": 1}, {"is_delete": True}, {"is_prohibited": True}], 1)
+    ]
+    rows = [*restricted, None, unknown, article, incomplete, video]
+    data = douyin.parse_list([{"aweme_list": rows, "has_more": False}], full=True)
+
+    assert data["returned"] == 4
+    assert [s["reason"] for s in data["skipped"]] == ["private", "deleted", "unavailable", "unavailable"]
+    other, partial, clip, good = data["posts"]
+    assert other["post_id"] == "7000000000000000005" and other["aweme_type"] == 999
+    assert other["desc"] == "caption" and other["type"] is None
+    assert other["error"]["code"] == "UNSUPPORTED_POST" and other["stats"]["digg_count"] is None
+    assert "do not print" not in json.dumps(data)
+    assert partial["type"] == "article" and partial["title"] == "事实证明，倒买倒卖是最快的赚钱捷径了！"
+    assert partial["article"]["markdown"] is None and partial["media"]["video"] is None
+    assert partial["error"]["code"] == "INCOMPLETE_POST"
+    assert clip["author"] is None and clip["media"]["video"] is None and clip["duration_ms"] == 1234
+    assert clip["error"]["code"] == "INCOMPLETE_POST"
+    assert good["media"]["video"]["urls"] and "error" not in good
+
+
+def test_comments_default_to_one_native_batch_and_do_not_repack_overlapping_pages() -> None:
+    pages = fixture("comment_pages.json")
+    pages[1]["comments"].insert(0, pages[0]["comments"][0])
+    pages[1]["has_more"] = 0
+    first = douyin.parse_comments(pages[:2], "7000000000000000001")
+    assert first["returned"] == 5 and first["has_more"] is True
+    second = douyin.parse_comments(pages[:2], "7000000000000000001", selection=(2, 3))
+    assert second["returned"] == 10 and second["has_more"] is False
+    assert second["comments"][0]["text"] == "评论 5"

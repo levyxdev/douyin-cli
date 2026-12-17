@@ -4,7 +4,8 @@ description: >-
   Read-only Douyin (抖音) reader and watermark-free downloader. Use when the user
   shares a Douyin link or share text (douyin.com, v.douyin.com), or asks to read a
   Douyin post's caption, hashtags, author, stats or comments, read a Douyin article
-  (抖音文章), download its video, gallery images or article text, or sign in to,
+  (抖音文章), browse their Likes, Favorites, My Recommendations or My Posts,
+  download its video, gallery images or article text, or sign in to,
   troubleshoot, or uninstall this tool.
   Strictly read-only: never post, like, comment, follow, or send messages.
 ---
@@ -21,17 +22,26 @@ Requires [`uv`](https://docs.astral.sh/uv/) and Google Chrome; `uv run` fetches 
 # Chrome found? Profile signed in? (offline)
 uv run <skill-dir>/scripts/douyin.py status
 
-# Post metadata + first 20 comments (--comments 0 for metadata only)
+# Post metadata + first batch of comments (--comments 0 for metadata only)
 uv run <skill-dir>/scripts/douyin.py read "<douyin-url-or-share-text>"
 
-# More comments (up to 200)
+# Public Posts from the signed-in account
+uv run <skill-dir>/scripts/douyin.py likes
+uv run <skill-dir>/scripts/douyin.py favorites --page 2
+uv run <skill-dir>/scripts/douyin.py recommendations --page 1-2 --full
+uv run <skill-dir>/scripts/douyin.py posts --since 2026-12-01
+
+# More comments by page or count
+uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --page 2-3
 uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --limit 100
 
 # Watermark-free video, gallery images, or an article as markdown
 uv run <skill-dir>/scripts/douyin.py download "<douyin-url-or-share-text>" -o ./downloads
 ```
 
-Run commands one at a time: the Profile serves one at a time. A download can partly succeed: report every entry in `data.download.failed` alongside the saved `files`.
+`recommendations` reads Posts the user recommended to others (喜欢 → 推荐). Lists and comments default to the first native batch. Check each list item's `error` and the list's `skipped` entries. Use a separate `read` or `download` only when the task needs it.
+
+Run commands one at a time. Each command needs exclusive use of the Profile. A download can partly succeed: report every entry in `data.download.failed` alongside the saved `files`.
 
 ## Reference Routing
 

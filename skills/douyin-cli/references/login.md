@@ -1,6 +1,6 @@
 # Profile and sign-in
 
-`read`, `comments` and `download` use the **Session** saved in douyin-cli's dedicated Chrome **Profile**. Keep browser inspection inside that Profile. Never list the user's other tabs or inspect the foreground Chrome window to find it.
+Account lists, `read`, `comments` and `download` use the **Session** saved in douyin-cli's dedicated Chrome **Profile**. Keep browser inspection inside that Profile. Never list the user's other tabs or inspect the foreground Chrome window to find it.
 
 ## Live tests
 

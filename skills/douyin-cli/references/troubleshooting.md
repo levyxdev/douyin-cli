@@ -27,7 +27,7 @@
 Douyin chooses each batch size. Look at `skipped` for excluded Posts and at each returned Post's `error` for missing data. A timeout while waiting for a requested batch raises `FETCH_FAILED`. An empty selection can also mean the range starts beyond the end or no Posts match `--since`.
 
 ### Comments come back empty though `comment_count > 0`
-The author may have restricted comments, or the session is flagged. Check `status`; if signed in, open the post with `--headed` to see what the page shows.
+The author may have restricted comments, or the session is flagged. Check `status`. If signed in, follow the [live test steps](login.md#live-tests) to inspect the comment response.
 
 ### `read` is slow
 The first command starts Chrome. Each `read` still opens the Post page, even with a warm browser. Comments add about 3 s per 10. Use `--comments 0` when only metadata is needed.

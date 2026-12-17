@@ -4,7 +4,7 @@ Every commit is pushed straight away: `git push` right after `git commit`, on th
 
 ## Live Douyin tests
 
-Before opening Douyin, inspecting page responses, or diagnosing Verification, read [Profile and sign-in](skills/douyin-cli/references/login.md).
+Before opening Douyin, inspecting responses or diagnosing Verification, follow the [headless live test and sign-in steps](skills/douyin-cli/references/login.md#live-tests).
 
 ## Agent skills
 

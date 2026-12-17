@@ -14,6 +14,8 @@ description: >-
 
 `scripts/douyin.py` opens Douyin in a dedicated Chrome **Profile** and prints JSON to `stdout`.
 
+Run lists, reads, downloads and live tests headless by default. Use `--headed` only when the user asks to see the browser. For sign-in or a challenge, follow [Profile and sign-in](references/login.md#sign-in-or-resolve-verification).
+
 ## Quick Commands
 
 Requires [`uv`](https://docs.astral.sh/uv/) and Google Chrome; `uv run` fetches Python and Playwright on first use. Call the script by its absolute path (`<skill-dir>` is the directory holding this SKILL.md) from the user's working directory, so `-o ./downloads` lands in their project:
@@ -53,7 +55,7 @@ Report new `files`, verified `reused` files and each failure from `data.download
 | Situation | Read |
 |---|---|
 | First-time setup, `uv` / Chrome missing, a Linux server or cloud agent, upgrade, or uninstall | [references/install.md](references/install.md) |
-| Signing in, checking the Session, carrying it across cloud containers (`DOUYIN_CLI_SESSION`, `session export`), inspecting a page or its responses, handling Verification | [Profile and sign-in](references/login.md) |
+| Signing in, checking the Session, carrying it across cloud containers (`DOUYIN_CLI_SESSION`, `session export`), running live tests, inspecting responses, handling Verification | [Profile and sign-in](references/login.md) |
 | Full flags, JSON fields, transcription | [references/usage.md](references/usage.md) |
 | Any other `error.code`, empty comments, slow reads | [references/troubleshooting.md](references/troubleshooting.md) |
 

@@ -4,21 +4,17 @@ Account lists, `read`, `comments` and `download` use the **Session** saved in do
 
 ## Live tests
 
-Use `--headed` before the subcommand to see the page. For related checks during development, call `open_profile()` from `scripts/douyin.py` once and reuse the same Playwright page. Observe only that page and its responses.
+Run the CLI headless for live tests and troubleshooting. Consecutive commands reuse the Profile browser. If the user explicitly asks to watch, put `--headed` before the subcommand.
 
-Check responses already received before scrolling or navigating. After each action, wait for the expected response or a visible page state. If the wait times out, report what was missing. In a visible window, pause briefly after the page settles before moving on or closing it. Close the context once after the last check, before starting another CLI command.
+For direct Playwright inspection, release the idle CLI browser with `close`, then call `open_profile()` once with `headless=True` and reuse its page. Check responses already received before scrolling or navigating. After each action, wait for the expected response or a terminal page state. On timeout, report what was missing. Close the context once when finished.
 
-If a headless test encounters Verification, close its context and check the same page once with `headless=False` in the same Profile.
-
-- Expected response arrives → continue the test.
-- A challenge is visible → pause for the user to complete it in that window.
-- Neither appears → report which response was missing.
+On `VERIFICATION_REQUIRED`, stop and report the challenge. Follow the [Verification steps](#sign-in-or-resolve-verification) before resuming.
 
 ## Sign in or resolve Verification
 
 If a read returns `VERIFICATION_REQUIRED` with a window already visible, ask the user to complete the challenge there. The CLI leaves that window available for up to 15 minutes. Automation has stopped. Wait for the user and issue a new command to resume. A headless read releases the Profile on Verification.
 
-For sign-in or a headless challenge on a desktop, run `login` in the user's terminal. If you cannot run it there, give the user the command and wait for them to finish.
+On a desktop, tell the user that `login` opens a window. Run it in their terminal when they request sign-in or agree to complete a challenge. If the terminal is unavailable, give them the command and wait for them to finish.
 
 ```bash
 uv run <skill-dir>/scripts/douyin.py login

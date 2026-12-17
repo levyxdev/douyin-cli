@@ -99,7 +99,7 @@ def emit_error(command: str, err: CliError) -> NoReturn:
 
 
 def not_signed_in() -> CliError:
-    if FROM_ENV_MARKER.is_file():
+    if FROM_ENV_MARKER.is_file() and os.environ.get(SESSION_ENV, "").strip():
         return env_session_failed("no longer works")
     return CliError(
         "NOT_SIGNED_IN",
@@ -711,18 +711,20 @@ def decode_session(value: str) -> list[dict[str, Any]]:
         raise env_session_failed("could not be read") from exc
     cookies = state.get("cookies") if isinstance(state, dict) else None
     if not isinstance(cookies, list) or not all(
-        isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("name", "value", "domain")) for c in cookies
+        isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("name", "value", "domain", "path")) for c in cookies
     ):
         raise env_session_failed("could not be read")
     return [c for c in cookies if is_douyin_cookie(c)]
 
 
 def has_live_session(cookies: list[dict[str, Any]]) -> bool:
+    """Like session_state, for a storageState's cookies: an expiry of -1 means none."""
     now = datetime.now(UTC).timestamp()
-    return any(
-        c["name"] in SESSION_COOKIES and c["value"] and isinstance(c.get("expires"), int | float) and c["expires"] > now
-        for c in cookies
-    )
+    def live(c: dict[str, Any]) -> bool:
+        expires = c.get("expires")
+        return isinstance(expires, int | float) and (expires == -1 or expires > now)
+
+    return any(c["name"] in SESSION_COOKIES and c["value"] and live(c) for c in cookies)
 
 
 CHROME_PATHS = {
@@ -883,13 +885,13 @@ def import_env_session() -> None:
         return
     cookies = decode_session(value)
     if not has_live_session(cookies):
-        raise env_session_failed("has expired" if any(c["name"] in SESSION_COOKIES for c in cookies) else "holds no session")
+        raise env_session_failed("has expired" if any(c["name"] in SESSION_COOKIES for c in cookies) else "holds no Douyin session")
 
-    async def add() -> None:
+    async def add_to_profile() -> None:
         async with profile_context(headless=True, proxy=None) as ctx:
             await ctx.add_cookies(cookies)  # closing the context writes them to the Profile
 
-    asyncio.run(add())
+    asyncio.run(add_to_profile())
     FROM_ENV_MARKER.touch()
     if not session_state()["signed_in"]:
         raise env_session_failed("did not sign the Profile in")

@@ -37,9 +37,6 @@ uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --lim
 
 # Watermark-free video, gallery images, or an article as markdown
 uv run <skill-dir>/scripts/douyin.py download "<douyin-url-or-share-text>" -o ./downloads
-
-# Cloud containers: write the Session to a file for the user's DOUYIN_CLI_SESSION (never print it)
-uv run <skill-dir>/scripts/douyin.py session export --out /tmp/douyin-session.txt
 ```
 
 `recommendations` reads Posts the user recommended to others (喜欢 → 推荐). Lists and comments default to the first native batch. Check each list item's `error` and the list's `skipped` entries. Use a separate `read` or `download` only when the task needs it.

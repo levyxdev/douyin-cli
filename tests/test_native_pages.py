@@ -57,7 +57,6 @@ class Replay:
 def replay_cli(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.delenv("DOUYIN_CLI_SESSION", raising=False)
     browser = Replay()
     monkeypatch.setattr(BrowserType, "launch_persistent_context", AsyncMock(return_value=browser))
     douyin = load_douyin()
@@ -171,7 +170,9 @@ def test_failed_load_does_not_look_like_a_short_final_page(cli, failure, code):
     assert out["error"]["code"] == code
 
 
-def test_douyin_rejecting_a_session_from_the_environment_asks_for_a_new_export(monkeypatch, tmp_path, capsys):
+@pytest.fixture
+def env_cli(monkeypatch, tmp_path, capsys):
+    """The CLI on a Profile with no Session and DOUYIN_CLI_SESSION set; Douyin rejects the Session on page 2."""
     browser, run = replay_cli(monkeypatch, tmp_path, capsys)
     monkeypatch.setenv("DOUYIN_CLI_SESSION", exported([cookie("sessionid", SECRET)]))
     # The replayed browser stands in for Chrome writing the imported cookies to the Profile.
@@ -182,11 +183,24 @@ def test_douyin_rejecting_a_session_from_the_environment_asks_for_a_new_export(m
     rejected = favorite(cursor=20, more=False)
     rejected.json.return_value = {"status_code": 8, "status_msg": "请先登录"}
     browser.scrolls = [[rejected]]
+    return run
 
-    out = run("favorites", "--page", "2")
+
+def test_douyin_rejecting_a_session_from_the_environment_asks_for_a_new_export(env_cli):
+    out = env_cli("favorites", "--page", "2")
 
     assert out["error"]["code"] == "NOT_SIGNED_IN"
     assert "session export" in out["error"]["hint"] and "DOUYIN_CLI_SESSION" in out["error"]["hint"]
+
+
+def test_once_the_variable_is_gone_a_rejected_session_asks_for_an_ordinary_login(env_cli, monkeypatch):
+    env_cli("status")  # imports the variable
+    monkeypatch.delenv("DOUYIN_CLI_SESSION")
+
+    out = env_cli("favorites", "--page", "2")
+
+    assert out["error"]["code"] == "NOT_SIGNED_IN"
+    assert "DOUYIN_CLI_SESSION" not in out["error"]["hint"]
 
 
 def test_only_my_posts_can_report_verified_plays_and_filter_at_beijing_midnight(cli):

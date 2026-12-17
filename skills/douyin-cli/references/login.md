@@ -73,7 +73,7 @@ A cloud agent's container, and the Profile in it, is thrown away when the sessio
    ```
 
    The file holds the Profile's Douyin cookies (a Playwright storageState, gzip + base64, one line of about 6 KB), readable only by its owner (mode 600). stdout gives only its path and length.
-2. **Never print, `cat`, quote or summarise the file**, and never put its contents in a command line: whatever you print lands in the chat transcript. Give the user the file itself, the way you sent the QR codes, or tell them where it is.
+2. **Never print, `cat`, quote or summarise the file**, and never put its contents in a command line: whatever you print lands in the chat transcript. On a cloud container the only way to the user is to send the file as an attachment, the way you sent the QR codes. Tell them first that the attachment is a live credential that stays in the conversation, and send it only once they agree.
 3. The user pastes its contents as the value of `DOUYIN_CLI_SESSION` in the settings of a **personal environment used only for douyin-cli**. In Claude Code on the web: the cloud environment menu in the session's title bar, then Edit, under environment variables (not network secrets: Chrome needs the cookies inside the container). A new session picks it up. douyin-cli never writes the variable itself.
 4. Delete the file once the user has the value: `rm /tmp/douyin-session.txt`.
 
@@ -94,7 +94,7 @@ When the variable's Session no longer works (expired, revoked, or unreadable), c
 {"ok": true, "command": "status", "data": {"chrome": "/Applications/Google Chrome.app/...", "profile_exists": true, "signed_in": true, "expires": "2027-02-05T17:10:00+00:00", "session_source": "profile"}}
 ```
 
-`session_source` is `"profile"` for a Session from a Login on this Profile, `"env"` for one imported from `DOUYIN_CLI_SESSION`, and `null` when signed out. Like every other command, `status` first imports `DOUYIN_CLI_SESSION` if the Profile has no live Session: it then starts Chrome briefly, still without contacting Douyin.
+`session_source` is `"profile"` for a Session from a Login on this Profile, `"env"` for one imported from `DOUYIN_CLI_SESSION`, and `null` when signed out. An import starts Chrome briefly, still without contacting Douyin.
 
 ## Sign out
 

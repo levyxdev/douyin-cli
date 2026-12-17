@@ -1,6 +1,7 @@
 """Seam 1: the douyin.py CLI as a subprocess, judged by its JSON output.
 
-Runs offline: every case here finishes before a browser starts.
+Runs offline: no case contacts Douyin. Most finish before a browser starts; those marked `needs_chrome` start a
+headless Chrome only to move a Session between a Profile and DOUYIN_CLI_SESSION.
 """
 
 from __future__ import annotations

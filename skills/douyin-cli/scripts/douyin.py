@@ -952,11 +952,15 @@ class BatchStream:
         self.seen: set[tuple] = set()
         self.ended = False
         self.unreadable = False
-        self.related: list[BatchStream] = []
+        self.page_streams: list[BatchStream] = []
 
     def capture(self, response: Any) -> None:
-        if not self.ended:
+        if not self.ended or self.page_streams:
             self.responses.put_nowait(response)
+
+    def mark_empty_if_idle(self) -> None:
+        if not self.unreadable and self.responses.empty() and not self.pages:
+            self.ended = True
 
     def append(self, body: dict, *, embedded: bool = False) -> None:
         ids = tuple(str(row.get(self.id_field) or "") for row in body.get(self.field) or [] if isinstance(row, dict))
@@ -981,7 +985,7 @@ class BatchStream:
                 break
             except TimeoutError:
                 await check_access(page)
-                for other in self.related.copy():
+                for other in self.page_streams:
                     if other is not self:
                         await other.drain_prefetch(page)
         if response.status == 401:
@@ -992,6 +996,8 @@ class BatchStream:
         if not isinstance(body, dict):
             raise self.failure()
         check_response_access(body)
+        if self.ended:  # A late folder response can still carry a challenge, but never more entries.
+            return
         if (
             body.get("status_code", 0) != 0
             or body.get("has_more") not in (0, 1)
@@ -1006,6 +1012,8 @@ class BatchStream:
         return self.responses.empty() and self.needs_more(last, limit)
 
     def needs_more(self, last: int, limit: int | None) -> bool:
+        if self.ended:
+            return False
         if not self.pages:
             return True
         if not self.pages[-1]["has_more"]:
@@ -1017,16 +1025,17 @@ class BatchStream:
 
     async def check_prefetch(self, page: Any) -> None:
         # One folder view prefetches multiple lists. A challenge on any of them stops the whole page.
-        if self.related:
-            for stream in self.related.copy():
-                await stream.drain_prefetch(page)
-        else:
+        if not self.page_streams:
             await self.drain_prefetch(page)
+            return
+        while pending := [stream for stream in self.page_streams if not stream.responses.empty()]:
+            for stream in pending:
+                await stream.drain_prefetch(page)
 
     async def drain_prefetch(self, page: Any) -> None:
         # Never defer a challenge behind the requested page boundary. Other failures
         # matter only when the user asks for the missing batch.
-        while not self.ended and not self.responses.empty():
+        while not self.responses.empty() and (not self.ended or self.page_streams):
             try:
                 async with asyncio.timeout(DETAIL_WAIT_S):
                     await self.receive(page)
@@ -1040,13 +1049,17 @@ class BatchStream:
     async def collect(self, page: Any, last: int, limit: int | None = None) -> list[dict]:
         while True:
             try:
+                # Prefetched bodies have independent deadlines. A slow preview must not consume
+                # the time allowed for a missing batch of the requested list.
+                if self.field != "comments":
+                    await self.check_prefetch(page)
                 async with asyncio.timeout(DETAIL_WAIT_S):
-                    if self.field != "comments":
-                        await self.check_prefetch(page)
-                    else:
+                    if self.field == "comments":
                         while not self.ended and not self.responses.empty():
                             await self.receive(page)
                     await check_access(page)
+                    if any(not stream.responses.empty() for stream in self.page_streams):
+                        continue
                     if self.ended or not self.needs_more(last, limit):
                         return self.pages
                     if self.unreadable:
@@ -1110,6 +1123,9 @@ class PageTraffic:
 
     def discard(self, request: Any) -> None:
         self.pending.pop(id(request), None)
+
+    def pending_folder(self, folder_id: str) -> bool:
+        return any(parse_qs(urlparse(request.url).query).get("collects_id") == [folder_id] for request in self.pending.values())
 
     def response(self, response: Any) -> Any:
         if self.pending.pop(id(response.request), None) is response.request:
@@ -2026,7 +2042,7 @@ class AccountPage:
             self.url = f"{DOUYIN_HOME}user/self?showSubTab=favorite_folder&showTab=favorite_collection"
             endpoint = "collects/list"
             self.batches = BatchStream("collects_list", "collects_id_str", endpoint, headed=headed)
-            self.batches.related.append(self.batches)
+            self.batches.page_streams.append(self.batches)
             self.traffic = PageTraffic(page, {"/aweme/v1/web/collects/list", "/aweme/v1/web/collects/video/list"}, self.capture_folder)
         else:
             tab, endpoint, _ = ACCOUNT_TABS[command]
@@ -2036,8 +2052,8 @@ class AccountPage:
 
     def folder_stream(self) -> BatchStream:
         stream = BatchStream("aweme_list", "aweme_id", "collects/video/list", headed=self.batches.headed)
-        stream.related = self.batches.related
-        stream.related.append(stream)
+        stream.page_streams = self.batches.page_streams
+        stream.page_streams.append(stream)
         return stream
 
     def capture_folder(self, response: Any) -> None:
@@ -2047,30 +2063,39 @@ class AccountPage:
         elif ids := parse_qs(url.query).get("collects_id"):
             self.folder_posts[ids[0]].capture(response)
 
-    async def find_folder(self, folder_id: str, last: int) -> dict:
+    def cached_folder(self, folder_id: str) -> tuple[int, dict] | None:
+        pages = self.batches.pages
+        for index, folder in enumerate(selected_folders(pages, (1, len(pages)))):
+            if folder["folder_id"] == folder_id:
+                return index, folder
+        return None
+
+    async def select_folder(self, folder_id: str, last: int) -> tuple[dict, BatchStream]:
         number = 1
         while True:
             pages = await self.batches.collect(self.page, number)
-            for index, folder in enumerate(selected_folders(pages, (1, len(pages)))):
-                if folder["folder_id"] == folder_id:
-                    stream = self.folder_posts[folder_id]
-                    if folder["total"] == 0 and not stream.unreadable and stream.responses.empty() and not stream.pages:
-                        stream.ended = True
-                    # Douyin prefetches the first batch of each folder. Only open a card to advance it.
-                    if last > 1 and self.open_folder is None:
-                        await stream.collect(self.page, 1)
-                        if not stream.ended and len(stream.pages) < last:
-                            card = self.page.locator('ul[data-e2e="scroll-list"] > li:visible').nth(index)
-                            try:
-                                await card.get_by_text(folder["name"], exact=True).click(timeout=DETAIL_WAIT_S * 1000)
-                            except Exception as exc:  # noqa: BLE001 - classify page and locator failures
-                                await check_access(self.page)
-                                raise stream.failure() from exc
-                            self.open_folder = folder_id
-                    return folder
+            if match := self.cached_folder(folder_id):
+                break
             if self.batches.ended:
                 raise CliError("FOLDER_NOT_FOUND", "Folder ID absent from this account.", "Check `favorites --folders --refresh`.")
             number = len(pages) + 1
+
+        index, folder = match
+        stream = self.folder_posts[folder_id]
+        if folder["total"] == 0 and not self.traffic.pending_folder(folder_id):
+            stream.mark_empty_if_idle()
+        # Douyin prefetches the first batch of each folder. Only open a card to advance it.
+        if last > 1 and self.open_folder is None:
+            await stream.collect(self.page, 1)
+            if stream.needs_more(last, None):
+                card = self.page.locator('ul[data-e2e="scroll-list"] > li:visible').nth(index)
+                try:
+                    await card.get_by_text(folder["name"], exact=True).click(timeout=DETAIL_WAIT_S * 1000)
+                except Exception as exc:  # noqa: BLE001 - classify page and locator failures
+                    await check_access(self.page)
+                    raise stream.failure() from exc
+                self.open_folder = folder_id
+        return folder, stream
 
     def needs_folder_index(self, folder_id: str | None, last: int) -> bool:
         # The folder detail replaces the cards without changing the URL. Cached batches remain valid,
@@ -2080,9 +2105,7 @@ class AccountPage:
         if not folder_id:
             return self.batches.needs_more(last, None)
         stream = self.folder_posts.get(folder_id)
-        return not stream or stream.needs_more(last, None) or not any(
-            f["folder_id"] == folder_id for f in selected_folders(self.batches.pages, (1, len(self.batches.pages)))
-        )
+        return not stream or stream.needs_more(last, None) or self.cached_folder(folder_id) is None
 
     def matches(self, page: Any, command: str) -> bool:
         return (
@@ -2108,8 +2131,7 @@ async def cmd_list(args: argparse.Namespace, browser: ProfileBrowser) -> dict[st
         pages = await current.batches.collect(page, args.page[1])
         folders = list(selected_folders(pages, args.page))
         return {"returned": len(folders), "folders": folders, "has_more": more_after(pages, args.page[1])}
-    folder = await current.find_folder(folder_id, args.page[1]) if folder_id else None
-    stream = current.folder_posts[folder_id] if folder_id else current.batches
+    folder, stream = await current.select_folder(folder_id, args.page[1]) if folder_id else (None, current.batches)
     if args.download:
         try:
             data = await download_selection(args, ctx, stream, page)

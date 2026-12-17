@@ -65,10 +65,11 @@ class Page:
             return
         self.events["framenavigated"](self)
         if "showSubTab=favorite_folder" in url:
-            log("favorite_folder")
-            rows = [{"collects_id_str": fid, "collects_name": "旅行", "total_number": 2-i} for i, fid in enumerate(FOLDERS)]
+            renamed = (home / "renamed").exists()
+            name = "旅行日记" if renamed else "旅行"
+            rows = [{"collects_id_str": fid, "collects_name": name, "total_number": 2 - i} for i, fid in enumerate(FOLDERS)]
             await self.emit("collects/list/", {"collects_list": rows, "has_more": False})
-            await self.folder_batch(1, "other")
+            await self.folder_batch(1, "updated" if renamed else "other")
             await self.folder_batch(0, "first", more=True)
             return
         if "/video/" in url:

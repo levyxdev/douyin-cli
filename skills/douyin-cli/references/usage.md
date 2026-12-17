@@ -54,7 +54,7 @@ uv run <skill-dir>/scripts/douyin.py recommendations --download --no-media --des
 uv run <skill-dir>/scripts/douyin.py posts --since 2026-12-01 --page 1-3 --download --cover
 ```
 
-Add `--download` to any account list to save public Posts from the selected pages using the Media supplied by that list. `--full` is optional. Use `--only` with comma-separated Post IDs from the list when the user wants specific Posts. Keep the same page range and date filter. If the order changes, the CLI still matches by ID and reports missing IDs. It never extends the range or opens extra detail pages.
+Add `--download` to an account list of Posts to save public Posts from the selected pages using the Media supplied by that list. `--full` is optional. Use `--only` with comma-separated Post IDs from the list when the user wants specific Posts. Keep the same page range and date filter. If the order changes, the CLI still matches by ID and reports missing IDs. It never extends the range or opens extra detail pages.
 
 Check the batch JSON even when `ok` is true.
 

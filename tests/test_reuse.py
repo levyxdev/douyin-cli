@@ -203,22 +203,26 @@ def test_challenge_while_idle_is_reported_before_navigating_away(cli, tmp_path):
     assert "favorite_collection" not in (tmp_path / "events").read_text()
 
 
-def test_folder_prefetch_and_download_stay_with_selected_id(cli, tmp_path):
+def test_folder_prefetch_stays_with_selected_id_until_refresh(cli, tmp_path):
     first = "7100000000000000001"
     other = "7100000000000000002"
     assert cli("favorites", "--folders")["data"]["returned"] == 2
+    (tmp_path / "renamed").touch()
     assert cli("favorites", "--folder", other)["data"]["posts"][0]["desc"] == "other"
     assert cli("favorites", "--folder", first)["data"]["has_more"]
+    assert cli("favorites", "--folder", first, "--page", "2")["data"]["posts"][0]["desc"] == "next"
+    assert cli("favorites", "--folder", other)["data"]["posts"][0]["desc"] == "other"
+    assert cli("favorites", "--folders")["data"]["folders"][0]["name"] == "旅行"
+    assert cli("favorites", "--folders", "--refresh")["data"]["folders"][0]["name"] == "旅行日记"
+    assert cli("favorites", "--folder", other)["data"]["posts"][0]["desc"] == "updated"
+    assert cli("favorites")["data"]["posts"][0]["desc"] == "1"
+
+
+def test_folder_download_selects_only_requested_page_and_post(cli, tmp_path):
+    first = "7100000000000000001"
     pid = "7000000000000000003"
     result = cli("favorites", "--folder", first, "--page", "2", "--download", "--only", pid, "--no-media", "--desc")
     assert result["ok"], result
     assert result["data"]["folder"]["folder_id"] == first
     assert result["data"]["missing_ids"] == []
     assert (tmp_path / "downloads" / f"{pid}_desc.txt").read_text() == "next"
-    assert cli("favorites", "--folder", first, "--page", "2")["data"]["posts"][0]["desc"] == "next"
-    assert cli("favorites", "--folder", other)["data"]["posts"][0]["desc"] == "other"
-    assert cli("favorites", "--folders")["data"]["returned"] == 2
-    assert (tmp_path / "events").read_text().count("favorite_folder") == 1
-    assert cli("favorites", "--folders", "--refresh")["data"]["returned"] == 2
-    assert (tmp_path / "events").read_text().count("favorite_folder") == 2
-    assert cli("favorites")["data"]["posts"][0]["desc"] == "1"

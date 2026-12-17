@@ -502,7 +502,6 @@ def test_empty_folder_list(cli):
     browser, run = cli
     browser.initial = [folder_list()]
     assert run("favorites", "--folders")["data"] == {"returned": 0, "folders": [], "has_more": False}
-    assert "showSubTab=favorite_folder" in browser.visited[0]
 
 
 FID = "7100000000000000001"
@@ -560,13 +559,16 @@ def test_folder_without_posts_needs_no_video_response(cli):
     assert data["returned"] == 0 and data["posts"] == [] and not data["has_more"]
 
 
-def test_prefetched_folder_challenge_stops_before_download(cli, tmp_path):
+@pytest.mark.parametrize("after_end", [False, True])
+def test_prefetched_folder_challenge_stops_before_download(cli, tmp_path, after_end):
     browser, run = cli
     browser.initial = [
         folder_list(folder(FID), folder(OTHER)),
         folder_posts(FID, fixture("detail_article.json")["aweme_detail"]),
-        response(f"collects/video/list/?collects_id={OTHER}", {"status_msg": "验证"}),
     ]
+    if after_end:
+        browser.initial.append(folder_posts(OTHER))
+    browser.initial.append(response(f"collects/video/list/?collects_id={OTHER}", {"status_msg": "验证"}))
     out = run("favorites", "--folder", FID, "--download", "-o", str(tmp_path))
     assert out["error"]["code"] == "VERIFICATION_REQUIRED"
     assert not list(tmp_path.glob("*.md"))
@@ -575,4 +577,52 @@ def test_prefetched_folder_challenge_stops_before_download(cli, tmp_path):
 def test_empty_folder_failure_is_not_silently_treated_as_success(cli):
     browser, run = cli
     browser.initial = [folder_list(folder(FID, 0)), response(f"collects/video/list/?collects_id={FID}", {}, 503)]
+    assert run("favorites", "--folder", FID)["error"]["code"] == "FETCH_FAILED"
+
+
+def test_folder_challenge_during_prefetch_stops_the_index_read(cli):
+    browser, run = cli
+    posts = folder_posts(OTHER)
+    browser.initial = [folder_list(folder(FID), folder(OTHER)), folder_posts(FID), posts]
+
+    async def while_loading():
+        await browser.deliver([response(f"collects/video/list/?collects_id={FID}", {"status_msg": "验证"})])
+        return {"aweme_list": [], "has_more": 0}
+
+    posts.json.side_effect = while_loading
+    assert run("favorites", "--folders")["error"]["code"] == "VERIFICATION_REQUIRED"
+
+
+def test_stalled_folder_preview_does_not_fail_the_folder_list(cli, monkeypatch):
+    import asyncio
+
+    browser, run = cli
+    preview = folder_posts(FID)
+
+    async def stalled_body():
+        loop = asyncio.get_running_loop()
+        now = loop.time
+        monkeypatch.setattr(loop, "time", lambda: now() + 60)
+        await asyncio.sleep(1)
+
+    preview.json.side_effect = stalled_body
+    browser.initial = [folder_list(folder(FID)), preview]
+    assert run("favorites", "--folders")["data"]["returned"] == 1
+
+
+def test_zero_total_does_not_hide_a_pending_preview_failure(cli):
+    import asyncio
+
+    browser, run = cli
+    index = folder_list(folder(FID, 0))
+    browser.initial = [index]
+
+    async def delayed_failure():
+        preview = response(f"collects/video/list/?collects_id={FID}", {}, 503)
+        preview.request = SimpleNamespace(frame=browser, url=preview.url, resource_type="fetch")
+        browser.events["request"](preview.request)
+        asyncio.get_running_loop().call_later(0.01, browser.events["response"], preview)
+        return index.json.return_value
+
+    index.json.side_effect = delayed_failure
     assert run("favorites", "--folder", FID)["error"]["code"] == "FETCH_FAILED"

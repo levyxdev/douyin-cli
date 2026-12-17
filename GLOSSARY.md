@@ -27,6 +27,26 @@ _Avoid_: asset, play address
 **Comment**:
 A top-level reply under a **Post**, written by another Douyin user.
 
+**Signed-in User**:
+The Douyin user whose **Session** is active in the **Profile**.
+
+**Likes**:
+The public **Posts** the **Signed-in User** has liked.
+_Avoid_: like count (the number of likes a **Post** has received)
+
+**Favorites**:
+The public **Posts** the **Signed-in User** has saved on Douyin.
+
+**Favorites Folder**:
+A group of **Favorites** the **Signed-in User** organizes together on Douyin (收藏夹).
+
+**My Recommendations**:
+The public **Posts** the **Signed-in User** has recommended to others on Douyin (我的推荐).
+_Avoid_: Recommended Feed (the Posts Douyin suggests to the user on the home page)
+
+**My Posts**:
+The public **Posts** published by the **Signed-in User**.
+
 **Profile**:
 The dedicated browser profile douyin-cli reads Douyin through, holding the user's **Session**; separate from the user's everyday browser.
 _Avoid_: browser data, user data dir, cookie jar

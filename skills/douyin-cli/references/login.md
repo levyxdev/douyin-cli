@@ -1,18 +1,33 @@
-# Signing In
+# Profile and sign-in
 
-douyin-cli reads Douyin through its own Chrome **Profile** at `~/.config/douyin-cli/browser-profile`, separate from the user's everyday Chrome. The Profile keeps the user's Douyin session between runs, the way a browser stays signed in.
+`read`, `comments` and `download` use the **Session** saved in douyin-cli's dedicated Chrome **Profile**. Keep browser inspection inside that Profile. Never list the user's other tabs or inspect the foreground Chrome window to find it.
 
-## Sign in (or renew)
+## Live tests
+
+Use `--headed` before the subcommand to see the page. For related checks during development, call `open_profile()` from `scripts/douyin.py` once and reuse the same Playwright page. Observe only that page and its responses.
+
+Check responses already received before scrolling or navigating. After each action, wait for the expected response or a visible page state. If the wait times out, report what was missing. In a visible window, pause briefly after the page settles before moving on or closing it. Close the context once after the last check, before starting another CLI command.
+
+If a headless test encounters Verification, close its context and check the same page once with `headless=False` in the same Profile.
+
+- Expected response arrives → continue the test.
+- A challenge is visible → pause for the user to complete it in that window.
+- Neither appears → report which response was missing.
+
+## Sign in or resolve Verification
+
+Run `login` in the user's terminal. If you cannot run it there, give the user the command and wait for them to finish.
 
 ```bash
 uv run <skill-dir>/scripts/douyin.py login
 ```
 
-1. A Chrome window opens on douyin.com. It shows Chrome's "controlled by automated test software" bar; that is expected.
-2. The user signs in (QR code from the Douyin app, or phone number) and completes any verification Douyin shows.
-3. The user closes the window (or presses Ctrl-C in the terminal). `login` then prints `signed_in: true` with the session's expiry, or `NOT_SIGNED_IN` if the window closed before sign-in finished.
+Tell the user which action the Profile window needs.
 
-**Agents:** `login` needs the user at a visible window, so run it in the user's own terminal (a terminal tab your harness drives); with no such tool, give the user the command and wait for them to say it is done. Tell them what to do in the window. Confirm with `status` afterwards. The other commands run headless from any shell.
+- First login or `NOT_SIGNED_IN` → sign in by scanning the QR code with the Douyin app or using a phone number.
+- `VERIFICATION_REQUIRED` → complete any challenge Douyin shows. A valid Session can still encounter Verification. If the home page loads normally, the user can simply close the window.
+
+`login` waits for the window to close, even when the user is already signed in. Ask the user to close it when done. Check `status` for `signed_in: true` before retrying a failed command once. If it fails again, report the error and stop.
 
 `login --timeout <seconds>` changes how long it waits for the window to close (default 900).
 
@@ -23,10 +38,6 @@ uv run <skill-dir>/scripts/douyin.py login
 ```json
 {"ok": true, "command": "status", "data": {"chrome": "/Applications/Google Chrome.app/...", "profile_exists": true, "signed_in": true, "expires": "2027-02-05T17:10:00+00:00"}}
 ```
-
-## Verification pages
-
-Douyin sometimes shows a verification page (验证码中间页) instead of a post. The command then returns `VERIFICATION_REQUIRED`. Stop retrying, run `login` so the user can complete the verification in the window, then retry once.
 
 ## Sign out
 

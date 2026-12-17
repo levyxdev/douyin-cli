@@ -4,6 +4,7 @@
 # dependencies = [
 #   "httpx>=0.27.0",
 #   "playwright>=1.49",
+#   "segno>=1.6",
 # ]
 # ///
 """Read-only Douyin reader for AI agents.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import json
 import os
@@ -48,6 +50,13 @@ COMMENT_IDLE_SCROLLS = 3
 COMMENT_TAB_WAIT_MS = 8_000
 COMMENT_TAB_RE = re.compile(r"^评论\s*[(（]\d+[)）]$")
 LOGIN_TIMEOUT_S = 900
+LOGIN_DIR = PROFILE_DIR.parent / "login"  # where `login --qr` writes its QR codes
+QR_DIALOG_WAIT_S = 15  # the sign-in dialog opens by itself; if no code by then, click 登录
+FACE_CHECK_LABEL = "手机刷脸验证"
+FACE_OPTION_WAIT_S = 15
+FACE_CODE_WAIT_S = 20
+QR_STALE_AFTER_S = 20  # an expired code the page has not replaced by then gets a reload
+QR_VERIFY_ERROR = 2046  # check_qrconnect: scanned, but Douyin wants 身份验证 before it signs in
 XVFB_START_S = 10.0
 SCREEN = (1280, 900)  # the browser's viewport, and the virtual screen it sits on
 
@@ -79,7 +88,8 @@ def not_signed_in() -> CliError:
     return CliError(
         "NOT_SIGNED_IN",
         "The douyin-cli Profile has no Douyin session.",
-        "Run `login` in the user's own terminal; the user signs in in the window it opens. See references/login.md.",
+        "Run `login` in the user's own terminal; the user signs in in the window it opens. On a machine with no "
+        "screen, run `login --qr` and relay its QR codes. See references/login.md.",
     )
 
 
@@ -88,7 +98,7 @@ def verification_required() -> CliError:
         "VERIFICATION_REQUIRED",
         "Douyin showed a verification page instead of the post.",
         "Stop retrying. Run `login` in the user's own terminal; the user completes the verification in the window, "
-        "closes it, then retry once. See references/login.md.",
+        "closes it, then retry once (with no screen: `login --qr`). See references/login.md.",
     )
 
 
@@ -938,6 +948,182 @@ def browser_fallback(ctx: Any) -> Fallback:
     return fetch
 
 
+# --------------------------------------------------------------------------- QR login
+#
+# `login --qr` signs in on a machine with no screen: headed Chrome under Xvfb shows Douyin's sign-in
+# dialog, and the user scans its QR codes with the Douyin app, relayed as PNGs by the agent (docs/adr/0002).
+
+
+class QrRelay:
+    """Turns the sign-in dialog's passport responses into QR code PNGs at fixed paths, and announces each one.
+
+    `announce(event, qr_url)` gets one JSON-able event per new code, plus the URL the code encodes (or None).
+    `phase` is "scan" (the login code), "verify" (Douyin asked for 身份验证 after the scan) or "confirmed".
+    """
+
+    def __init__(self, out_dir: Path, announce: Callable[[dict[str, Any], str | None], None]) -> None:
+        self.out_dir = out_dir
+        self.announce = announce
+        self.phase = "scan"
+        self.code: str | None = None  # the event that announced the current code: "qr" or "verify_qr"
+        self.expire_time: int | None = None  # of the current code; None once it has been scanned
+
+    def stale(self, now: float) -> bool:
+        """Whether the current code expired and the page has not fetched the next one: time to reload it."""
+        return self.phase != "confirmed" and self.expire_time is not None and now > self.expire_time + QR_STALE_AFTER_S
+
+    def handle(self, path: str, body: dict[str, Any]) -> None:
+        data = body.get("data")
+        if not isinstance(data, dict):
+            return
+        # get_qrcode brings the first code; when one expires, check_qrconnect's answer carries the next.
+        if isinstance(data.get("qrcode"), str) and isinstance(data.get("expire_time"), int):
+            self._new_code(data)
+        elif "check_qrconnect" in path and data.get("error_code") == QR_VERIFY_ERROR:
+            self.phase, self.code, self.expire_time = "verify", None, None
+        elif "check_qrconnect" in path and data.get("status") == "confirmed":
+            self.phase = "confirmed"
+
+    def _new_code(self, data: dict[str, Any]) -> None:
+        # Unconfirmed: the spike saw the face-check code after the 2046 but not which request carries it,
+        # so any code that arrives during verification is taken to be that one.
+        if self.phase == "verify":
+            dest, event = self.out_dir / "verify-qr.png", {"event": "verify_qr", "kind": "face"}
+        else:
+            dest, event = self.out_dir / "qr.png", {"event": "qr"}
+        self.code, self.expire_time = event["event"], data["expire_time"]
+        part = dest.with_suffix(".part")
+        part.write_bytes(base64.b64decode(data["qrcode"]))
+        part.replace(dest)  # whoever reads the path never sees half a PNG
+        url = data.get("qrcode_index_url")
+        self.announce({**event, "path": str(dest), "expires_at": _iso(data["expire_time"])}, url if isinstance(url, str) else None)
+
+
+def announce_on_stderr(event: dict[str, Any], qr_url: str | None) -> None:
+    """One JSON line for the agent; the code itself in block characters when a person watches the terminal."""
+    print(json.dumps(event, ensure_ascii=False), file=sys.stderr, flush=True)
+    if qr_url and sys.stderr.isatty():
+        with contextlib.suppress(ImportError):  # outside `uv run`: the PNG is still there
+            import segno
+
+            segno.make(qr_url, error="l").terminal(out=sys.stderr, compact=True)
+            sys.stderr.flush()
+
+
+def verification_not_relayed(page_shot: Path, reason: str) -> CliError:
+    return CliError(
+        "VERIFICATION_REQUIRED",
+        f"{reason}. Screenshot: {page_shot}",
+        "Stop and show the user the screenshot. douyin-cli relays only the face check, never an SMS code or "
+        "password; the user can try `login --qr` again later. See references/login.md.",
+    )
+
+
+async def _has_session(ctx: Any) -> bool:
+    return any(c.get("name") in SESSION_COOKIES for c in await ctx.cookies(DOUYIN_HOME))
+
+
+async def _open_home(page: Any) -> None:
+    try:
+        await page.goto(DOUYIN_HOME, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+    except Exception as exc:  # noqa: BLE001
+        raise CliError(
+            "FETCH_FAILED",
+            f"Could not open {DOUYIN_HOME}: {type(exc).__name__}",
+            "Check the network or --proxy, then retry once. See references/troubleshooting.md.",
+        ) from exc
+
+
+# A mouse click at the row's coordinates does nothing; the click has to land on the row element itself,
+# the nearest ancestor of the label that the page styles as clickable.
+CLICK_ROW_JS = """(label) => {
+    const el = [...document.querySelectorAll('body *')].find(e => !e.children.length && e.textContent.trim() === label);
+    if (!el) return false;
+    let row = el;
+    while (row && getComputedStyle(row).cursor !== 'pointer') row = row.parentElement;
+    (row || el).click();
+    return true;
+}"""
+
+
+async def _choose_face_check(page: Any) -> bool:
+    """Pick 手机刷脸验证 on the 身份验证 panel; False if the panel never offers it."""
+    loop = asyncio.get_running_loop()
+    until = loop.time() + FACE_OPTION_WAIT_S
+    while loop.time() < until:
+        for frame in page.frames:
+            with contextlib.suppress(Exception):  # a frame may be navigating
+                if await frame.evaluate(CLICK_ROW_JS, FACE_CHECK_LABEL):
+                    return True
+        await asyncio.sleep(0.5)
+    return False
+
+
+async def qr_login(*, proxy: str | None, timeout: float) -> None:
+    """Relay the sign-in dialog's QR codes until the Profile holds a Session, Douyin asks for a check
+    douyin-cli does not relay (VERIFICATION_REQUIRED), or `timeout` seconds pass."""
+    from playwright.async_api import async_playwright
+
+    LOGIN_DIR.mkdir(parents=True, exist_ok=True)
+    shot = LOGIN_DIR / "verification.png"
+    for old in (LOGIN_DIR / "qr.png", LOGIN_DIR / "verify-qr.png", shot):
+        old.unlink(missing_ok=True)
+    relay = QrRelay(LOGIN_DIR, announce_on_stderr)
+
+    async def on_response(resp: Any) -> None:
+        path = urlparse(resp.url).path
+        if "/passport/" not in path:
+            return
+        try:
+            body = await resp.json()
+        except Exception:  # noqa: BLE001 - scripts and other bodies that are not JSON
+            return
+        if isinstance(body, dict):
+            relay.handle(path, body)
+
+    async def give_up(page: Any, reason: str) -> NoReturn:
+        with contextlib.suppress(Exception):
+            await page.screenshot(path=str(shot))
+        raise verification_not_relayed(shot, reason)
+
+    try:
+        with virtual_display(headless=False) as display:
+            async with async_playwright() as pw:
+                ctx = await open_profile(pw, headless=False, proxy=proxy, display=display)
+                try:
+                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                    page.on("response", on_response)
+                    await _open_home(page)
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + timeout
+                    opened, prompted, face_code_by = loop.time(), False, None
+                    while loop.time() < deadline and not await _has_session(ctx):
+                        if relay.phase == "verify" and relay.code is None:  # scanned; 身份验证 waits for a choice
+                            if face_code_by is None:
+                                if not await _choose_face_check(page):
+                                    await give_up(page, "Douyin asked for 身份验证 without offering 手机刷脸验证")
+                                face_code_by = loop.time() + FACE_CODE_WAIT_S
+                            elif loop.time() > face_code_by:
+                                await give_up(page, "手机刷脸验证 was chosen but no face-check QR code appeared")
+                        elif relay.stale(datetime.now(UTC).timestamp()):
+                            # The page stopped renewing the code (or the face-check code ran out): start over.
+                            relay = QrRelay(LOGIN_DIR, announce_on_stderr)
+                            await _open_home(page)
+                            opened, prompted, face_code_by = loop.time(), False, None
+                        elif relay.code is None and relay.phase == "scan" and not prompted and loop.time() > opened + QR_DIALOG_WAIT_S:
+                            # The dialog usually opens by itself; if not, its button opens it.
+                            prompted = True
+                            with contextlib.suppress(Exception):
+                                await page.get_by_text("登录", exact=True).first.click(timeout=3000)
+                        await asyncio.sleep(1)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await ctx.close()  # also writes the new cookies to the Profile
+    finally:
+        for code in (LOGIN_DIR / "qr.png", LOGIN_DIR / "verify-qr.png"):
+            code.unlink(missing_ok=True)  # useless once the browser that made them is gone
+
+
 # --------------------------------------------------------------------------- commands
 
 
@@ -958,11 +1144,36 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def no_display() -> CliError:
+    return CliError(
+        "NO_DISPLAY",
+        "`login` opens a window for the user, but this machine has no screen.",
+        "Run `login --qr` instead: the user signs in by scanning QR codes you send them. See references/login.md.",
+    )
+
+
 async def cmd_login(args: argparse.Namespace) -> dict[str, Any]:
+    if args.qr:
+        await qr_login(proxy=args.proxy, timeout=args.timeout)
+        ended, retry = "Login timed out.", "Run `login --qr` again and send the user the newest code once they are ready to scan."
+    else:
+        if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+            raise no_display()
+        timed_out = await window_login(proxy=args.proxy, timeout=args.timeout)
+        ended = "Login timed out." if timed_out else "The login window closed without a Douyin session."
+        retry = "Run `login` again and have the user sign in before closing the window."
+    state = session_state()
+    if not state["signed_in"]:
+        raise CliError("NOT_SIGNED_IN", ended, retry)
+    return {"profile_dir": str(PROFILE_DIR), **state}
+
+
+async def window_login(*, proxy: str | None, timeout: float) -> bool:
+    """Open a window on douyin.com and wait for the user to close it; True if it was still open at `timeout`."""
     from playwright.async_api import async_playwright
 
     async with async_playwright() as pw:
-        ctx = await open_profile(pw, headless=False, proxy=args.proxy)
+        ctx = await open_profile(pw, headless=False, proxy=proxy)
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             await page.goto(DOUYIN_HOME, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
@@ -972,22 +1183,14 @@ async def cmd_login(args: argparse.Namespace) -> dict[str, Any]:
                 flush=True,
             )
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + args.timeout
+            deadline = loop.time() + timeout
             # On macOS, closing the last window leaves Chrome running, so watch the pages, not the browser.
             while ctx.pages and loop.time() < deadline:
                 await asyncio.sleep(0.5)
-            timed_out = bool(ctx.pages)
+            return bool(ctx.pages)
         finally:
             with contextlib.suppress(Exception):  # the user may have quit Chrome outright
                 await ctx.close()
-    state = session_state()
-    if not state["signed_in"]:
-        raise CliError(
-            "NOT_SIGNED_IN",
-            "The login window closed without a Douyin session." if not timed_out else "Login timed out.",
-            "Run `login` again and have the user sign in before closing the window.",
-        )
-    return {"profile_dir": str(PROFILE_DIR), **state}
 
 
 def require_session() -> None:
@@ -1052,7 +1255,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="Check Chrome, the Profile, and whether it holds a Douyin session. Offline.")
 
     p_login = sub.add_parser("login", help="Open a window on the Profile for the user to sign in or pass verification.")
-    p_login.add_argument("--timeout", type=int, default=LOGIN_TIMEOUT_S, help="Seconds to wait for the window to close.")
+    p_login.add_argument(
+        "--qr",
+        action="store_true",
+        help="No window: write each sign-in QR code to a PNG and announce it on stderr, for the user to scan with the "
+        "Douyin app. For machines with no screen.",
+    )
+    p_login.add_argument(
+        "--timeout", type=int, default=LOGIN_TIMEOUT_S, help="Seconds to wait for the window to close, or for the scan (default 900)."
+    )
 
     target_help = "Douyin Share Text, URL, or 19-digit Post ID."
     p_read = sub.add_parser("read", help="Post metadata plus the first comments.")

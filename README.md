@@ -10,7 +10,7 @@ Designed for AI coding agents (**Claude Code**, **Codex**, **Antigravity**, and 
 - **Fetch comments**: up to 200 top-level comments with author, likes, reply count, timestamp, and IP region label.
 - **Download watermark-free media**: the sharpest H.264 video, gallery images, article text as markdown, cover, audio track, and caption text.
 - **Agent-friendly JSON contract**: every command prints `ok` + `data`, or `error.code` + `hint`.
-- **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read.
+- **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read. On a server or cloud agent with no screen, `login --qr` relays Douyin's QR codes for you to scan with the Douyin app.
 - **Zero-install execution**: PEP 723 inline metadata with `uv run`.
 - **Strictly read-only**: no liking, commenting, following, posting, or messaging.
 
@@ -40,7 +40,7 @@ DOUYIN=https://raw.githubusercontent.com/levyxdev/douyin-cli/main/skills/douyin-
 uv run "$DOUYIN" login
 ```
 
-A Chrome window opens on a dedicated profile (`~/.config/douyin-cli/browser-profile`). Sign in to Douyin, complete any verification, and close the window. Check with:
+A Chrome window opens on a dedicated profile (`~/.config/douyin-cli/browser-profile`). Sign in to Douyin, complete any verification, and close the window. With no screen (a server or cloud agent), run `login --qr` and scan the QR codes it writes with the Douyin app ([details](skills/douyin-cli/references/login.md)). Check with:
 
 ```bash
 uv run "$DOUYIN" status

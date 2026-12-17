@@ -4,8 +4,9 @@
 
 | `error.code` | Cause | Action |
 |---|---|---|
-| `NOT_SIGNED_IN` | The Profile has no live Douyin session (never signed in, or it expired) | Run `login` in the user's terminal ([login.md](login.md)), then retry. |
-| `VERIFICATION_REQUIRED` | Douyin showed a verification page instead of the post | Stop retrying. Run `login`; the user completes the verification in the window; retry once. |
+| `NOT_SIGNED_IN` | The Profile has no live Douyin session (never signed in, or it expired), or a `login` ended before sign-in | Run `login` in the user's terminal, or `login --qr` with no screen ([login.md](login.md)), then retry. |
+| `NO_DISPLAY` | `login` needs a window, but this Linux machine has no screen | Run `login --qr` ([login.md](login.md)). |
+| `VERIFICATION_REQUIRED` | Douyin showed a verification page instead of the post, or asked `login --qr` for a check other than the face check | Stop retrying. Run `login`; the user completes the verification in the window; retry once. From `login --qr`: show the user the screenshot its message names, and stop. |
 | `PROFILE_BUSY` | Another douyin-cli command or the `login` window is using the Profile | Wait for it to finish (or ask the user to close the window), then retry. Run commands one at a time. |
 | `POST_UNAVAILABLE` | The post is private, deleted, region-restricted, or the link led elsewhere | Tell the user. Retrying will not help. |
 | `UNSUPPORTED_POST` | The post is neither a video, a gallery nor an article; the message names its `aweme_type` | Tell the user this kind of post is not supported yet. Retrying will not help. |

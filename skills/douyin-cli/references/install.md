@@ -11,7 +11,7 @@
 uv run <skill-dir>/scripts/douyin.py status
 ```
 
-The first run downloads Python and Playwright into `uv`'s cache (up to a minute); later runs reuse it. Then sign in once with `login` ([login.md](login.md)).
+The first run downloads Python and Playwright into `uv`'s cache (up to a minute); later runs reuse it. Then sign in once with `login`, or `login --qr` on a machine with no screen ([login.md](login.md)).
 
 If `uv` is missing:
 
@@ -44,7 +44,7 @@ apt-get install -y xvfb
 douyin-cli runs on a Linux machine with no screen (a server, or a cloud agent's container) once these system packages are there:
 
 - **Chrome or Chromium.** douyin-cli looks for `/opt/google/chrome/chrome`, `/usr/bin/google-chrome`, `/usr/bin/chromium` and `/usr/bin/chromium-browser`, in that order, then falls back to Playwright's bundled Chromium. `status` reports the one it found under `chrome` (`null`: bundled Chromium, or none).
-- **`xvfb`.** `--headed` reads start their own Xvfb when `DISPLAY` is unset and stop it when they end; nobody sets `DISPLAY`. Headless reads don't use it.
+- **`xvfb`.** `login --qr` and `--headed` reads start their own Xvfb when `DISPLAY` is unset and stop it when they end; nobody sets `DISPLAY`. Headless reads don't use it.
 - **Fonts with CJK glyphs** (`fonts-noto-cjk`), so Douyin's pages render Chinese.
 
 On Debian or Ubuntu (x86_64), as root:

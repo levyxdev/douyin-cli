@@ -1,0 +1,109 @@
+{
+ "_note": "get_qrcode, check_new and check_expired were recorded from douyin.com under Xvfb (December 2026). check_2046, face_qrcode and check_confirmed are reconstructed from the spike notes in issue #7: no real scan was recorded.",
+ "get_qrcode": {
+  "data": {
+   "app_name": "抖音",
+   "captcha": "",
+   "copywriting": "{\"desc\":\"为保障账号安全，请使用[color=red]「抖音 APP」[/]扫码验证，以确保为本人操作\",\"page_title\":\"身份验证\",\"title\":\"请使用已登录账号的设备扫码\"}",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "expire_time": 1797469840,
+   "frontier_params": {
+    "access_key": "809abe23551692ec69dab8dce8986318",
+    "frontier_device": "7720072650613147136",
+    "method": 1,
+    "product_id": 971,
+    "service_id": 1024
+   },
+   "is_frontier": true,
+   "qrcode": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQMAAADOtka5AAAABlBMVEX///8AAABVwtN+AAACzklEQVR42uzdMbLiMAyAYTEpKDlCjvKORo7GUTgCZQoG79iSbTkY8pqdeZhfzYMFvk4TW5K9QhAEQRAEQRAE8dfjJ5S4iMzpxSoyxXcpzmv6c6jfewAAAPSA/PYYLlO42stwj/JV5BQWMeC2/QUAwGhAyqClAZYpXA4+yxIQX98BAAB+BcRfxX+2J1O4pSdT+gAA4HuA7SptDuU5JQAAAPtAWeaJzPGdfS/+sWWeZePuOhEA4JMBt/3PD6BVznfNsgjUR9Zu/QAA4JsBH5NWDEQiUOIYf3T9VZEaAOCDgbaWFvKTyeVMXr7dzLoAAAB0gZhpccsj8nO374mcQ7EW3fJIkQEARgZuuUljqzRJeTWH0qRJsi7fBAAAoAdoWz/Vn6N1aLNRAU3TV1seAIAxgFIyO5a+pC7GgvvAZVl/rAwAAKCWzFLSFSD3Yk5By9QpaXUsIDwAAEYExPqSZ7eXOfqlmY5Y5u3/Mm23PAAAAJstT85GP0tWP5gfJTGfO54AAMMA+qFmySlYMtleyNZsCVj73X8AAAAXz+ddrGId1lqxPnayEQBgEEC3/7kv6fr9bl45J1zJKwAAgNcHJHXG3z+LLFyRrd/xBAAYAxDxJbM0r+xKZjoWIFK2PN36AQAAQJlX1gfQ3azVV6xLZ8a9BAAYEXhszn7lE5al+59nL0/b8jMAAMDTMs/3YlLFQKfHVK4Va6njmgAA4wHtJExesNXbkpZ2AzTtjJUBAHwt8HSqTOoJy7LlcR+8qB8AAHw80F68p00ad41F2ufkQWYAAIB3QOcejHqLpR03s+PKbyvbAACfD/j7kR6+Yamzl7l7o6s02blgCQAAoHb/rTCd583awnT/9AAAwGhA6kvqiKW/bCw3LNd69BIAACC8u7mvTbo5lAsy/AEzAQAYEmgu3gub8y7t7L6I/88pAAAACIIgCIIgCIIg/nP8CwAA//9TarqCfcJk4AAAAABJRU5ErkJggg==",
+   "qrcode_index_url": "https://api.amemv.com/ucenter_web/app/aweme/scan_login/index/douyin_scan_code_login/cn/app/index.html?_pia_=1&hide_nav_bar=1&is_new_login=1&loader_name=forest&next_url=https%3A%2F%2Fapi.amemv.com%2Fpassport%2Fmobile%2Fscan_qrcode%2F&qr_source_aid=6383&scene=&source=&token=55c4de8a3499cfec322db02f0d2fd07c_lf&verify_reason=&verify_scene=&verify_ticket=&web_app_from=rcode",
+   "token": "55c4de8a3499cfec322db02f0d2fd07c_lf",
+   "web_name": "抖音"
+  },
+  "message": "success"
+ },
+ "check_new": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "extra": "",
+   "scan_app_id": 0,
+   "status": "new"
+  },
+  "message": "success"
+ },
+ "check_expired": {
+  "data": {
+   "app_name": "抖音",
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "expire_time": 1797469900,
+   "frontier_params": {
+    "access_key": "809abe23551692ec69dab8dce8986318",
+    "frontier_device": "7720072650613147136",
+    "method": 1,
+    "product_id": 971,
+    "service_id": 1024
+   },
+   "is_frontier": true,
+   "qrcode": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQMAAADOtka5AAAABlBMVEX///8AAABVwtN+AAAC10lEQVR42uzcMZKzOgzAcTEUKTlCjpKjwdE4So6QMgUTvcG2hGDNJsUrvnj/qrIL/DqPLVm2EARBEARBEARB/OtxU49ZRDp9iD7Tg5dcVUTG9Jd023svAACAGmB/XnTu9b7+Wl9a1k/uIoNOUoDH8QsAgNaA6/rFlACLqde5+znKkgwAAPAJsD5cZ6Y+fSX6SDNTr3cAgL8EyPrzsQFplSaXMk8BAAC8A3yZV355yiO2zCuj8e06EQDgm4GQ/tsE9JRxKen/UKas+0f1AwCAvwzEKCnP4b+X9X/3j4rUAABfDBxqaWnMPGXUnP77lJWWb9maAQAAToCc8ojcFrke6wcpF1pTHqtYAwA0C6S5aChPrq/1Z0j/bZPG6gLjUt39BwAAyA+LtZQJSLb3Bhum+kvKAwDQDpCy/JzZDOHVXfpvLTLVwQQAACBhY3NrKxsXL0x7Y42qXHTqq7U0AIDvB25WJ8uDydL/xZdmWbb0f+orKQ8AAECYmfS5W+bpVkCzwoINzNsLAKBJoPP0X7fMZioFZy8mq9UFBAAA4AQokVsxdasfpCkrz1M+TC/14QwA0ATQ+SpttrNf2Xp5LnQrdQEfVwAAANUDkrbjKX2ppW27/97I7P3KAACtArYX4yWznOXbKk1tw7KkPNNJYRkAAMDe8w2YQff9yvsHAgDQMGCHwkJdOa/SQu9+Sv+9yAYAADCe9CuH7rG8sXnssbEdT13qzf8AAN8PpJLZYzthGcZMGGXhfova7j8AAEDtVFnYi4mFBdn12AAAtAbsL97zTX71VZrmurL1m9UPwgAAABzuwbBTZTboSiOAxiv9fr1IAwDgm4F4P9LxUFhoC9i1yAAAALwFJG7S/CxM96dbpgAALQHS+Z0wfj9S2LBMqzQAAIAzIC7zygVL9p5fkBE7BAQAoElgd/Gex+JHL0Pvfq63zQAAADWAIAiCIAiCIAji/4//AgAA//+xSq+d0mOpgAAAAABJRU5ErkJggg==",
+   "qrcode_index_url": "https://api.amemv.com/ucenter_web/app/aweme/scan_login/index/douyin_scan_code_login/cn/app/index.html?_pia_=1&hide_nav_bar=1&is_new_login=1&loader_name=forest&next_url=https%3A%2F%2Fapi.amemv.com%2Fpassport%2Fmobile%2Fscan_qrcode%2F&qr_source_aid=6383&scene=&source=&token=7f1ece40761339df75ef915b8003ba87_lq&verify_reason=&verify_scene=&verify_ticket=&web_app_from=rcode",
+   "status": "expired",
+   "token": "7f1ece40761339df75ef915b8003ba87_lq",
+   "web_name": "抖音"
+  },
+  "message": "success"
+ },
+ "check_2046": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "为保障你的账号安全，请进行身份验证",
+   "error_code": 2046,
+   "extra": ""
+  },
+  "message": "error"
+ },
+ "face_qrcode": {
+  "data": {
+   "app_name": "抖音",
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "expire_time": 1797469990,
+   "frontier_params": {
+    "access_key": "809abe23551692ec69dab8dce8986318",
+    "frontier_device": "7720072650613147136",
+    "method": 1,
+    "product_id": 971,
+    "service_id": 1024
+   },
+   "is_frontier": true,
+   "qrcode": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQMAAADOtka5AAAABlBMVEX///8AAABVwtN+AAAC10lEQVR42uzcMZKzOgzAcTEUKTlCjpKjwdE4So6QMgUTvcG2hGDNJsUrvnj/qrIL/DqPLVm2EARBEARBEARB/OtxU49ZRDp9iD7Tg5dcVUTG9Jd023svAACAGmB/XnTu9b7+Wl9a1k/uIoNOUoDH8QsAgNaA6/rFlACLqde5+znKkgwAAPAJsD5cZ6Y+fSX6SDNTr3cAgL8EyPrzsQFplSaXMk8BAAC8A3yZV355yiO2zCuj8e06EQDgm4GQ/tsE9JRxKen/UKas+0f1AwCAvwzEKCnP4b+X9X/3j4rUAABfDBxqaWnMPGXUnP77lJWWb9maAQAAToCc8ojcFrke6wcpF1pTHqtYAwA0C6S5aChPrq/1Z0j/bZPG6gLjUt39BwAAyA+LtZQJSLb3Bhum+kvKAwDQDpCy/JzZDOHVXfpvLTLVwQQAACBhY3NrKxsXL0x7Y42qXHTqq7U0AIDvB25WJ8uDydL/xZdmWbb0f+orKQ8AAECYmfS5W+bpVkCzwoINzNsLAKBJoPP0X7fMZioFZy8mq9UFBAAA4AQokVsxdasfpCkrz1M+TC/14QwA0ATQ+SpttrNf2Xp5LnQrdQEfVwAAANUDkrbjKX2ppW27/97I7P3KAACtArYX4yWznOXbKk1tw7KkPNNJYRkAAMDe8w2YQff9yvsHAgDQMGCHwkJdOa/SQu9+Sv+9yAYAADCe9CuH7rG8sXnssbEdT13qzf8AAN8PpJLZYzthGcZMGGXhfova7j8AAEDtVFnYi4mFBdn12AAAtAbsL97zTX71VZrmurL1m9UPwgAAABzuwbBTZTboSiOAxiv9fr1IAwDgm4F4P9LxUFhoC9i1yAAAALwFJG7S/CxM96dbpgAALQHS+Z0wfj9S2LBMqzQAAIAzIC7zygVL9p5fkBE7BAQAoElgd/Gex+JHL0Pvfq63zQAAADWAIAiCIAiCIAji/4//AgAA//+xSq+d0mOpgAAAAABJRU5ErkJggg==",
+   "qrcode_index_url": "https://api.amemv.com/ucenter_web/app/aweme/scan_login/index/douyin_scan_code_login/cn/app/index.html?_pia_=1&hide_nav_bar=1&is_new_login=1&loader_name=forest&next_url=https%3A%2F%2Fapi.amemv.com%2Fpassport%2Fmobile%2Fscan_qrcode%2F&qr_source_aid=6383&scene=&source=&token=7f1ece40761339df75ef915b8003ba87_lq&verify_reason=&verify_scene=&verify_ticket=&web_app_from=rcode",
+   "token": "7f1ece40761339df75ef915b8003ba87_lq",
+   "web_name": "抖音"
+  },
+  "message": "success"
+ },
+ "check_confirmed": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "extra": "",
+   "redirect_url": "https://www.douyin.com/",
+   "scan_app_id": 0,
+   "status": "confirmed"
+  },
+  "message": "success"
+ }
+}

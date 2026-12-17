@@ -60,15 +60,41 @@ It runs until the user is signed in (up to `--timeout`, default 900 s), so start
 
 douyin-cli never picks an SMS code or a password, and you never ask the user for one: either would pass a secret through the chat. If Douyin offers no face check, `login --qr` stops with `VERIFICATION_REQUIRED`; its message names a screenshot of the page. Show it to the user and stop; they can try again later.
 
-The codes sign the Profile in to whichever account scans them, so send them to the user only. douyin-cli deletes them when the command ends. On a cloud container the Profile is thrown away with the container, and the next one starts signed out.
+The codes sign the Profile in to whichever account scans them, so send them to the user only. douyin-cli deletes them when the command ends. On a cloud container the Profile is thrown away with the container, and the next one starts signed out unless the Session travels in `DOUYIN_CLI_SESSION` (below).
+
+## Carry the Session to the next cloud container: `DOUYIN_CLI_SESSION`
+
+A cloud agent's container, and the Profile in it, is thrown away when the session ends. To skip the Login next time, the user keeps the Session in an environment variable of their cloud environment:
+
+1. Sign in with `login --qr` (above), then write the Session to a file:
+
+   ```bash
+   uv run <skill-dir>/scripts/douyin.py session export --out /tmp/douyin-session.txt
+   ```
+
+   The file holds the Profile's Douyin cookies (a Playwright storageState, gzip + base64, one line of about 6 KB), readable only by its owner (mode 600). stdout gives only its path and length.
+2. **Never print, `cat`, quote or summarise the file**, and never put its contents in a command line: whatever you print lands in the chat transcript. Give the user the file itself, the way you sent the QR codes, or tell them where it is.
+3. The user pastes its contents as the value of `DOUYIN_CLI_SESSION` in the settings of a **personal environment used only for douyin-cli**. In Claude Code on the web: the cloud environment menu in the session's title bar, then Edit, under environment variables (not network secrets: Chrome needs the cookies inside the container). A new session picks it up. douyin-cli never writes the variable itself.
+4. Delete the file once the user has the value: `rm /tmp/douyin-session.txt`.
+
+From then on, any command (except `login`) in a container whose Profile has no live Session imports the variable into the Profile first; nothing to run. `status` then says `"session_source": "env"`.
+
+Tell the user, before they paste it:
+
+- **The value is a live credential.** Anyone or anything that can read it is signed in as them on Douyin. Every session and every command in that environment can read it, which is why the environment should serve douyin-cli only.
+- **Renew it about every 60 days**, when the Session expires (`status` shows `expires`), or sooner if Douyin revokes it.
+
+When the variable's Session no longer works (expired, revoked, or unreadable), commands return `NOT_SIGNED_IN` with a message naming `DOUYIN_CLI_SESSION`. Then run `login --qr`, `session export`, and ask the user to replace the variable's value with the new file's contents. To stop using it, the user deletes the variable.
 
 ## Check the session
 
 `status` reads only the names and expiry dates of the Profile's cookies, never their values, and does not contact Douyin:
 
 ```json
-{"ok": true, "command": "status", "data": {"chrome": "/Applications/Google Chrome.app/...", "profile_exists": true, "signed_in": true, "expires": "2027-02-05T17:10:00+00:00"}}
+{"ok": true, "command": "status", "data": {"chrome": "/Applications/Google Chrome.app/...", "profile_exists": true, "signed_in": true, "expires": "2027-02-05T17:10:00+00:00", "session_source": "profile"}}
 ```
+
+`session_source` is `"profile"` for a Session from a Login on this Profile, `"env"` for one imported from `DOUYIN_CLI_SESSION`, and `null` when signed out. Like every other command, `status` first imports `DOUYIN_CLI_SESSION` if the Profile has no live Session: it then starts Chrome briefly, still without contacting Douyin.
 
 ## Sign out
 

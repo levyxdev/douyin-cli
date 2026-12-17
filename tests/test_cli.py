@@ -5,6 +5,8 @@ Runs offline: every case here finishes before a browser starts.
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import os
 import sqlite3
@@ -15,7 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import SCRIPT
+from conftest import SCRIPT, load_douyin
+
+needs_chrome = pytest.mark.skipif(load_douyin().find_chrome() is None, reason="needs Google Chrome or Chromium installed")
 
 
 @pytest.fixture
@@ -150,3 +154,107 @@ def test_invalid_page_and_count_options_are_rejected(home: Path, args: list[str]
     )
     assert proc.returncode == 2
     assert "usage:" in proc.stderr
+
+
+def test_status_says_a_session_signed_in_on_this_profile_came_from_the_profile(home: Path) -> None:
+    write_profile_cookies(home, name="sessionid", expires=datetime.now(UTC) + timedelta(days=30))
+
+    assert run_cli(home, "status")["data"]["session_source"] == "profile"
+
+
+def test_status_with_no_session_and_no_variable_has_no_session_source(home: Path) -> None:
+    out = run_cli(home, "status", env={"DOUYIN_CLI_SESSION": None})
+
+    assert out["data"]["session_source"] is None
+
+
+def cookie(name: str, value: str, domain: str = ".douyin.com", *, expires: datetime | None = None) -> dict:
+    """A cookie as Playwright's storageState writes it."""
+    when = (expires or datetime.now(UTC) + timedelta(days=60)).timestamp()
+    return {"name": name, "value": value, "domain": domain, "path": "/", "expires": when, "httpOnly": True, "secure": True,
+            "sameSite": "None"}
+
+
+def exported(cookies: list[dict]) -> str:
+    """A Session as `session export` writes it: a storageState, gzip, base64, one line."""
+    state = json.dumps({"cookies": cookies, "origins": []}).encode()
+    return base64.b64encode(gzip.compress(state)).decode()
+
+
+def unpack(value: str) -> dict:
+    return json.loads(gzip.decompress(base64.b64decode(value)))
+
+
+SECRET = "s3cr3t-session-value-0123456789abcdef"
+
+
+@needs_chrome
+def test_a_session_in_the_environment_signs_in_a_fresh_profile(home: Path) -> None:
+    value = exported([cookie("sessionid", SECRET), cookie("sessionid_ss", SECRET), cookie("ttwid", "abc", ".www.douyin.com")])
+
+    out = run_cli(home, "status", env={"DOUYIN_CLI_SESSION": value})
+
+    assert out["data"]["signed_in"] is True
+    assert out["data"]["session_source"] == "env"
+    # The Profile keeps it: later commands need no variable.
+    later = run_cli(home, "status", env={"DOUYIN_CLI_SESSION": None})
+    assert later["data"]["signed_in"] is True
+    assert later["data"]["session_source"] == "env"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        exported([cookie("sessionid", SECRET, expires=datetime.now(UTC) - timedelta(days=1))]),
+        exported([cookie("ttwid", "abc")]),
+        "not a session",
+    ],
+    ids=["expired", "no-session-cookie", "unreadable"],
+)
+def test_a_stale_session_in_the_environment_asks_for_a_new_export(home: Path, value: str) -> None:
+    out = run_cli(home, "read", "7123456789012345678", env={"DOUYIN_CLI_SESSION": value})
+
+    assert out["error"]["code"] == "NOT_SIGNED_IN"
+    assert "DOUYIN_CLI_SESSION" in out["error"]["message"]
+    hint = out["error"]["hint"]
+    assert "login --qr" in hint and "session export" in hint and "DOUYIN_CLI_SESSION" in hint
+
+
+@needs_chrome
+def test_session_export_writes_the_douyin_cookies_to_a_private_file_and_never_prints_them(home: Path) -> None:
+    value = exported([cookie("sessionid", SECRET), cookie("ttwid", "abc", ".www.douyin.com"), cookie("other", "x", ".example.com")])
+    run_cli(home, "status", env={"DOUYIN_CLI_SESSION": value})
+    out_file = home / "session.txt"
+
+    proc_out = run_cli(home, "session", "export", "--out", str(out_file), env={"DOUYIN_CLI_SESSION": None})
+
+    assert proc_out["ok"] is True, proc_out
+    assert proc_out["command"] == "session export"
+    text = out_file.read_text()
+    assert proc_out["data"] == {"path": str(out_file), "length": len(text.strip())}
+    assert SECRET not in json.dumps(proc_out)
+    assert out_file.stat().st_mode & 0o777 == 0o600
+    assert text.strip().count("\n") == 0
+    cookies = {(c["name"], c["value"], c["domain"]) for c in unpack(text)["cookies"]}
+    assert ("sessionid", SECRET, ".douyin.com") in cookies
+    assert ("ttwid", "abc", ".www.douyin.com") in cookies
+    assert not any(domain.endswith("example.com") for _, _, domain in cookies)
+
+
+@needs_chrome
+def test_an_exported_session_signs_in_another_machine(home: Path, tmp_path: Path) -> None:
+    run_cli(home, "status", env={"DOUYIN_CLI_SESSION": exported([cookie("sessionid", SECRET)])})
+    run_cli(home, "session", "export", "--out", str(home / "session.txt"), env={"DOUYIN_CLI_SESSION": None})
+    other = tmp_path / "other"
+    other.mkdir()
+
+    out = run_cli(other, "status", env={"DOUYIN_CLI_SESSION": (home / "session.txt").read_text()})
+
+    assert out["data"]["signed_in"] is True and out["data"]["session_source"] == "env"
+
+
+def test_session_export_without_a_session_asks_for_login(home: Path) -> None:
+    out = run_cli(home, "session", "export", "--out", str(home / "session.txt"), env={"DOUYIN_CLI_SESSION": None})
+
+    assert out["error"]["code"] == "NOT_SIGNED_IN"
+    assert not (home / "session.txt").exists()

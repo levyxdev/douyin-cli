@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from playwright.async_api import BrowserType
-from test_cli import write_profile_cookies
+from test_cli import SECRET, cookie, exported, write_profile_cookies
 
 from conftest import fixture, load_douyin
 
@@ -54,11 +54,10 @@ class Replay:
         await self.deliver(self.scrolls.pop(0))
 
 
-@pytest.fixture
-def cli(monkeypatch, tmp_path, capsys):
+def replay_cli(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    write_profile_cookies(tmp_path, name="sessionid", expires=datetime.now(UTC) + timedelta(days=1))
+    monkeypatch.delenv("DOUYIN_CLI_SESSION", raising=False)
     browser = Replay()
     monkeypatch.setattr(BrowserType, "launch_persistent_context", AsyncMock(return_value=browser))
     douyin = load_douyin()
@@ -70,6 +69,12 @@ def cli(monkeypatch, tmp_path, capsys):
         return json.loads(capsys.readouterr().out)
 
     return browser, run
+
+
+@pytest.fixture
+def cli(monkeypatch, tmp_path, capsys):
+    write_profile_cookies(tmp_path, name="sessionid", expires=datetime.now(UTC) + timedelta(days=1))
+    return replay_cli(monkeypatch, tmp_path, capsys)
 
 
 @pytest.mark.parametrize(
@@ -164,6 +169,24 @@ def test_failed_load_does_not_look_like_a_short_final_page(cli, failure, code):
     browser.scrolls = [[failed]]
     out = run("favorites", "--page", "2")
     assert out["error"]["code"] == code
+
+
+def test_douyin_rejecting_a_session_from_the_environment_asks_for_a_new_export(monkeypatch, tmp_path, capsys):
+    browser, run = replay_cli(monkeypatch, tmp_path, capsys)
+    monkeypatch.setenv("DOUYIN_CLI_SESSION", exported([cookie("sessionid", SECRET)]))
+    # The replayed browser stands in for Chrome writing the imported cookies to the Profile.
+    browser.add_cookies = AsyncMock(
+        side_effect=lambda cookies: write_profile_cookies(tmp_path, name="sessionid", expires=datetime.now(UTC) + timedelta(days=60))
+    )
+    browser.initial = [favorite(fixture("detail_video.json")["aweme_detail"])]
+    rejected = favorite(cursor=20, more=False)
+    rejected.json.return_value = {"status_code": 8, "status_msg": "请先登录"}
+    browser.scrolls = [[rejected]]
+
+    out = run("favorites", "--page", "2")
+
+    assert out["error"]["code"] == "NOT_SIGNED_IN"
+    assert "session export" in out["error"]["hint"] and "DOUYIN_CLI_SESSION" in out["error"]["hint"]
 
 
 def test_only_my_posts_can_report_verified_plays_and_filter_at_beijing_midnight(cli):

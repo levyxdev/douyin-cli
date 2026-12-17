@@ -11,7 +11,7 @@ Designed for AI coding agents (**Claude Code**, **Codex**, **Antigravity**, and 
 - **Fetch comments** by native page or by count (up to 200) with author, likes, reply count, timestamp, and IP region label.
 - **Download watermark-free media**: the sharpest H.264 video, gallery images, article text as markdown, cover, audio track, and caption text.
 - **Agent-friendly JSON contract**: each valid invocation prints `ok` + `data`, or `error.code` + `hint`.
-- **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read. On a server or cloud agent with no screen, `login --qr` relays Douyin's QR codes for you to scan with the Douyin app.
+- **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read. On a server or cloud agent with no screen, `login --qr` relays Douyin's QR codes for you to scan with the Douyin app, and `session export` lets the next cloud container start signed in from the `DOUYIN_CLI_SESSION` environment variable.
 - **Zero-install execution**: PEP 723 inline metadata with `uv run`.
 - **Strictly read-only**: no liking, commenting, following, posting, or messaging.
 

@@ -30,14 +30,14 @@ It runs until the user is signed in (up to `--timeout`, default 900 s), so start
 
 ```json
 {"event": "qr", "path": "/home/me/.config/douyin-cli/login/qr.png", "expires_at": "2026-12-17T01:15:52+00:00"}
-{"event": "verify_qr", "kind": "face", "path": "/home/me/.config/douyin-cli/login/verify-qr.png", "expires_at": "2026-12-17T01:17:10+00:00"}
+{"event": "verify_qr", "kind": "face", "path": "/home/me/.config/douyin-cli/login/verify-qr.png", "expires_at": null}
 ```
 
 **Agents:**
 
 1. Tell the user what is coming: they will scan a QR code with the Douyin app (扫一扫, top left of its home screen), and Douyin may then ask for a face check on the phone. Ask them to say when they are ready to scan.
 2. Only then send them the PNG of the newest `qr` event, as an image, and only while it is fresh. Each code lives 60 seconds, and one more than a few seconds old by the time it reaches the phone often fails: if `expires_at` is less than about 50 seconds away, wait for the next event (at most a minute; douyin-cli writes each new code to the same path) and send that one straight away.
-3. After the scan the user confirms on the phone. Douyin usually asks for 身份验证 next; douyin-cli picks 手机刷脸验证 and announces a `verify_qr` event. Send that PNG the same way: the user scans it in the Douyin app and does the face check on the phone.
+3. After the scan the user confirms on the phone. Douyin usually asks for 身份验证 next; douyin-cli picks 手机刷脸验证 and announces a `verify_qr` event. Send that PNG at once (Douyin doesn't say how long it lives, so `expires_at` is `null`): the user scans it in the Douyin app and does the face check on the phone.
 4. If a code runs out before the user is through, douyin-cli may start over and announce a new `qr` event, even after a `verify_qr`. Send the newest event's code each time, with the same freshness check.
 5. The command ends with the same JSON on stdout as `login`. Confirm with `status`. If the Profile is already signed in, Douyin shows no sign-in dialog and the command returns signed in after about 15 seconds.
 

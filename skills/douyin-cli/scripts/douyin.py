@@ -963,8 +963,10 @@ def browser_fallback(ctx: Any) -> Fallback:
 
 
 class QrRelay:
-    """Turns the sign-in dialog's passport responses into QR code PNGs at fixed paths, and announces each one.
+    """Turns the sign-in dialog's QR codes into PNGs at fixed paths, and announces each one.
 
+    The login code arrives in passport responses. The face-check code does not: Douyin issues a ticket
+    (`face_code_due`) and the page draws the code from it, so the caller hands over its picture (`show_face_code`).
     `announce(event, qr_url)` gets one JSON-able event per new code, plus the URL the code encodes (or None).
     `phase` is "scan" (the login code), "verify" (Douyin asked for 身份验证 after the scan) or "confirmed".
     """
@@ -974,7 +976,8 @@ class QrRelay:
         self.announce = announce
         self.phase = "scan"
         self.showing: str | None = None  # which code is current, by the event that announced it: "qr" or "verify_qr"
-        self.expire_time: int | None = None  # of the current code; None once it has been scanned
+        self.expire_time: int | None = None  # of the current code, if known; None once it has been scanned
+        self.face_code_due = False
 
     def stale(self, now: float) -> bool:
         """Whether the current code expired and the page has not fetched the next one: time to reload it."""
@@ -986,26 +989,31 @@ class QrRelay:
             return
         # get_qrcode brings the first code; when one expires, check_qrconnect's answer carries the next.
         if isinstance(data.get("qrcode"), str) and isinstance(data.get("expire_time"), int):
-            self._new_code(data)
+            self._login_code(data)
         elif "check_qrconnect" in path and data.get("error_code") == QR_VERIFY_ERROR and self.phase == "scan":
-            # The scanned login code is spent. The page keeps polling during the face check and may repeat this.
+            # The scanned login code is spent. The page may keep polling during the face check and repeat this.
             self.phase, self.showing, self.expire_time = "verify", None, None
+        elif "get_auth_ticket" in path and self.phase == "verify" and data.get("auth_ticket"):
+            self.face_code_due = True  # 手机刷脸验证 was chosen; the page draws its code from this ticket
         elif "check_qrconnect" in path and data.get("status") == "confirmed":
             self.phase = "confirmed"
 
-    def _new_code(self, data: dict[str, Any]) -> None:
-        # Unconfirmed: the spike saw the face-check code after the 2046 but not which request carries it,
-        # so any code that arrives during verification is taken to be that one.
-        if self.phase == "verify":
-            dest, event = self.out_dir / "verify-qr.png", {"event": "verify_qr", "kind": "face"}
-        else:
-            dest, event = self.out_dir / "qr.png", {"event": "qr"}
-        self.showing, self.expire_time = event["event"], data["expire_time"]
-        part = dest.with_suffix(".part")
-        part.write_bytes(base64.b64decode(data["qrcode"]))
-        part.replace(dest)  # whoever reads the path never sees half a PNG
+    def show_face_code(self, png: bytes) -> None:
+        """Publish the face-check code as drawn on the page. Its lifetime is in no response: expires_at is null."""
+        self.face_code_due, self.showing, self.expire_time = False, "verify_qr", None
+        self._publish(self.out_dir / "verify-qr.png", png, {"event": "verify_qr", "kind": "face", "expires_at": None}, None)
+
+    def _login_code(self, data: dict[str, Any]) -> None:
+        self.showing, self.expire_time = "qr", data["expire_time"]
         url = data.get("qrcode_index_url")
-        self.announce({**event, "path": str(dest), "expires_at": _iso(data["expire_time"])}, url if isinstance(url, str) else None)
+        event = {"event": "qr", "expires_at": _iso(data["expire_time"])}
+        self._publish(self.out_dir / "qr.png", base64.b64decode(data["qrcode"]), event, url if isinstance(url, str) else None)
+
+    def _publish(self, dest: Path, png: bytes, event: dict[str, Any], url: str | None) -> None:
+        part = dest.with_suffix(".part")
+        part.write_bytes(png)
+        part.replace(dest)  # whoever reads the path never sees half a PNG
+        self.announce({**event, "path": str(dest)}, url)
 
 
 def announce_on_stderr(event: dict[str, Any], qr_url: str | None) -> None:
@@ -1070,6 +1078,32 @@ async def _choose_face_check(page: Any) -> bool:
     return False
 
 
+# The face-check panel is headed 手机刷脸验证, like the row that opened it; its code is the square image near it.
+FIND_FACE_CODE_JS = """(label) => {
+    const square = (e) => {
+        const r = e.getBoundingClientRect();
+        return r.width >= 100 && Math.abs(r.width - r.height) < 4 && (e.tagName !== 'IMG' || (e.complete && e.naturalWidth > 0));
+    };
+    const heading = [...document.querySelectorAll('body *')].find(e => !e.children.length && e.textContent.trim() === label);
+    for (let box = heading && heading.parentElement; box; box = box.parentElement) {
+        const code = [...box.querySelectorAll('img, canvas, svg')].find(square);
+        if (code) return code;
+    }
+    return null;
+}"""
+
+
+async def _face_code_picture(page: Any) -> bytes | None:
+    """The face-check QR code as the page shows it, or None while it is not drawn yet."""
+    await asyncio.sleep(0.5)  # let the page draw the code from the ticket that just arrived
+    for frame in page.frames:
+        with contextlib.suppress(Exception):  # a frame may be navigating
+            code = (await frame.evaluate_handle(FIND_FACE_CODE_JS, FACE_CHECK_LABEL)).as_element()
+            if code:
+                return await code.screenshot()
+    return None
+
+
 async def login_by_scanning(*, proxy: str | None, timeout: float) -> bool:
     """Relay the sign-in dialog's QR codes until Douyin gives the Profile a new Session (True), or `timeout`
     seconds pass (False); VERIFICATION_REQUIRED if Douyin asks for a check douyin-cli does not relay.
@@ -1115,7 +1149,9 @@ async def login_by_scanning(*, proxy: str | None, timeout: float) -> bool:
                         token = await _session_token(ctx)
                         if token and token != before:
                             return True
-                        if relay.phase == "verify" and relay.showing is None:  # scanned; 身份验证 waits for a choice
+                        if relay.face_code_due and (png := await _face_code_picture(page)):
+                            relay.show_face_code(png)
+                        elif relay.phase == "verify" and relay.showing is None:  # scanned; 身份验证 waits for a choice
                             if face_code_by is None:
                                 if not await _choose_face_check(page):
                                     await give_up(page, "Douyin asked for 身份验证 without offering 手机刷脸验证")

@@ -2,9 +2,8 @@
 
 It turns them into QR code PNGs at fixed paths and the JSON events `login --qr` announces on stderr.
 
-Only the login code's responses (get_qrcode, check_new, check_expired) were recorded from douyin.com. The 2046,
-face-check code and confirmed responses are reconstructed from notes on a real Login, so the tests that use them
-pin the behaviour designed for that step, unconfirmed until a real scan is recorded.
+All but check_confirmed were recorded from douyin.com, the 2046 and the face check's ticket during a real Login.
+The face-check code itself is in no response: the page draws it, so these tests hand the relay a PNG.
 """
 
 from __future__ import annotations
@@ -75,22 +74,48 @@ def test_after_the_scan_douyin_asks_for_identity_verification(relay, responses, 
     assert events == []
 
 
-def test_the_next_code_during_verification_is_the_face_check_code(relay, responses, events, tmp_path: Path) -> None:
+def test_the_face_check_code_is_due_once_douyin_issues_its_ticket(relay, responses) -> None:
     relay.handle(PASSPORT + "get_qrcode/", responses["get_qrcode"])
     relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
+    assert not relay.face_code_due
 
-    relay.handle(PASSPORT + "get_qrcode/", responses["face_qrcode"])
+    relay.handle("/passport/safe/get_auth_ticket/v1/", responses["get_auth_ticket"])
+
+    assert relay.face_code_due
+
+
+def test_the_face_check_code_from_the_page_is_written_and_announced(relay, responses, events, tmp_path: Path) -> None:
+    relay.handle(PASSPORT + "get_qrcode/", responses["get_qrcode"])
+    relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
+    relay.handle("/passport/safe/get_auth_ticket/v1/", responses["get_auth_ticket"])
+
+    relay.show_face_code(PNG_MAGIC + b"face check")
 
     png = tmp_path / "verify-qr.png"
-    assert png.read_bytes().startswith(PNG_MAGIC)
-    assert events[-1] == {"event": "verify_qr", "kind": "face", "path": str(png), "expires_at": "2026-12-17T01:13:10+00:00"}
+    assert png.read_bytes() == PNG_MAGIC + b"face check"
+    assert events[-1] == {"event": "verify_qr", "kind": "face", "path": str(png), "expires_at": None}
+    assert not relay.face_code_due
     assert relay.phase == "verify"
+
+
+def test_polling_during_the_face_check_announces_nothing(relay, responses, events) -> None:
+    relay.handle(PASSPORT + "get_qrcode/", responses["get_qrcode"])
+    relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
+    relay.handle("/passport/safe/get_auth_ticket/v1/", responses["get_auth_ticket"])
+    relay.show_face_code(PNG_MAGIC)
+    events.clear()
+
+    relay.handle("/passport/safe/verify_auth_ticket/", responses["verify_auth_ticket_pending"])
+
+    assert events == []
+    assert not relay.face_code_due
 
 
 def test_a_confirmed_scan_ends_the_relay(relay, responses, events) -> None:
     relay.handle(PASSPORT + "get_qrcode/", responses["get_qrcode"])
     relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
-    relay.handle(PASSPORT + "get_qrcode/", responses["face_qrcode"])
+    relay.handle("/passport/safe/get_auth_ticket/v1/", responses["get_auth_ticket"])
+    relay.show_face_code(PNG_MAGIC)
     events.clear()
 
     relay.handle(PASSPORT + "check_qrconnect/", responses["check_confirmed"])
@@ -122,13 +147,13 @@ def test_a_scanned_code_does_not_go_stale_while_verification_is_pending(relay, r
     assert not relay.stale(now=responses["get_qrcode"]["data"]["expire_time"] + 60)
 
 
-def test_douyin_repeating_its_verification_answer_keeps_the_face_check_code(relay, responses, events, tmp_path: Path) -> None:
+def test_douyin_repeating_its_verification_answer_keeps_the_face_check_code(relay, responses) -> None:
     relay.handle(PASSPORT + "get_qrcode/", responses["get_qrcode"])
     relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
-    relay.handle(PASSPORT + "get_qrcode/", responses["face_qrcode"])
-    expire_time = responses["face_qrcode"]["data"]["expire_time"]
+    relay.handle("/passport/safe/get_auth_ticket/v1/", responses["get_auth_ticket"])
+    relay.show_face_code(PNG_MAGIC)
 
-    relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])  # the page keeps polling during the face check
+    relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])  # the page may keep polling during the face check
 
     assert relay.showing == "verify_qr"
-    assert relay.stale(now=expire_time + 60)
+    assert relay.phase == "verify"

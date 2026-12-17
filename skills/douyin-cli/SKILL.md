@@ -50,7 +50,8 @@ Run commands one at a time: the Profile serves one at a time. A download can par
 
 Every command prints `{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. On `ok: false`, act on `error.code`:
 
-- `NOT_SIGNED_IN` / `VERIFICATION_REQUIRED` -> run `login` (or `login --qr`) as above, then retry once.
+- `NOT_SIGNED_IN` -> run `login` (or `login --qr` with no screen) as above, then retry once.
+- `VERIFICATION_REQUIRED` -> run `login` as above, then retry once. With no screen, or from `login --qr`: tell the user and stop.
 - `NO_DISPLAY` -> no screen for the `login` window: use `login --qr`.
 - `PROFILE_BUSY` -> another command or the login window holds the Profile; wait for it, then retry.
 - `POST_UNAVAILABLE` -> tell the user the post is private, deleted, or restricted.

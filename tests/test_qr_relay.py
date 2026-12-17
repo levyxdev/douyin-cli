@@ -1,6 +1,10 @@
-"""Seam 3: QrRelay, fed the passport responses the sign-in dialog fetches (tests/fixtures/qr_login.json).
+"""Seam 3: QrRelay, fed the passport responses the sign-in dialog fetches (tests/fixtures/passport_responses.json).
 
 It turns them into QR code PNGs at fixed paths and the JSON events `login --qr` announces on stderr.
+
+Only the login code's responses (get_qrcode, check_new, check_expired) were recorded from douyin.com. The 2046,
+face-check code and confirmed responses are reconstructed from notes on a real Login, so the tests that use them
+pin the behaviour designed for that step, unconfirmed until a real scan is recorded.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 @pytest.fixture
 def responses() -> dict:
-    return fixture("qr_login.json")
+    return fixture("passport_responses.json")
 
 
 @pytest.fixture
@@ -116,3 +120,15 @@ def test_a_scanned_code_does_not_go_stale_while_verification_is_pending(relay, r
     relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
 
     assert not relay.stale(now=responses["get_qrcode"]["data"]["expire_time"] + 60)
+
+
+def test_douyin_repeating_its_verification_answer_keeps_the_face_check_code(relay, responses, events, tmp_path: Path) -> None:
+    relay.handle(PASSPORT + "get_qrcode/", responses["get_qrcode"])
+    relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])
+    relay.handle(PASSPORT + "get_qrcode/", responses["face_qrcode"])
+    expire_time = responses["face_qrcode"]["data"]["expire_time"]
+
+    relay.handle(PASSPORT + "check_qrconnect/", responses["check_2046"])  # the page keeps polling during the face check
+
+    assert relay.showing == "verify_qr"
+    assert relay.stale(now=expire_time + 60)

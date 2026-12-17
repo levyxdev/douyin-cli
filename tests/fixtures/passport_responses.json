@@ -1,5 +1,5 @@
 {
- "_note": "get_qrcode, check_new and check_expired were recorded from douyin.com under Xvfb; check_2046, get_auth_ticket and verify_auth_ticket_pending during a real Login by scanning (December 2026), with the account's names, avatar, phone, ids and tickets replaced. check_confirmed is reconstructed: that Login stopped at the face check.",
+ "_note": "Recorded from douyin.com in December 2026: the login code's responses under Xvfb, the rest during a real Login by scanning that ended signed in. The account's names, avatar, phone, ids, tickets and profile are replaced or left out.",
  "get_qrcode": {
   "data": {
    "app_name": "抖音",
@@ -57,6 +57,31 @@
    "status": "expired",
    "token": "7f1ece40761339df75ef915b8003ba87_lq",
    "web_name": "抖音"
+  },
+  "message": "success"
+ },
+ "check_scanned": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "extra": "{\"scan_by\":\"1128\"}",
+   "scan_app_id": 1128,
+   "scan_device_info": {
+    "device_id": 0,
+    "app_id": 0,
+    "ip": "",
+    "verify_time": 0,
+    "verify_way": "",
+    "scan_device_display_name": "手机"
+   },
+   "scan_user_info": {
+    "user_id": 0,
+    "screen_name": "",
+    "avatar_url": "https://p26.douyinpic.com/aweme/avatar-redacted.jpeg"
+   },
+   "status": "scanned"
   },
   "message": "success"
  },
@@ -164,16 +189,28 @@
   },
   "message": "success"
  },
+ "verify_auth_ticket_passed": {
+  "data": {
+   "check_result": 1,
+   "has_action_query": true,
+   "mobile_carrier": "",
+   "ticket": "redacted"
+  },
+  "message": "success"
+ },
  "check_confirmed": {
   "data": {
    "captcha": "",
    "desc_url": "",
    "description": "",
    "error_code": 0,
-   "extra": "",
-   "redirect_url": "https://www.douyin.com/",
-   "scan_app_id": 0,
-   "status": "confirmed"
+   "extra": "{\"scan_by\":\"1128\"}",
+   "redirect_url": "https://www.douyin.com",
+   "scan_app_id": 1128,
+   "status": "confirmed",
+   "user_data": {
+    "_note": "the signed-in account's profile, left out"
+   }
   },
   "message": "success"
  }

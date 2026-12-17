@@ -2,8 +2,8 @@
 
 It turns them into QR code PNGs at fixed paths and the JSON events `login --qr` announces on stderr.
 
-All but check_confirmed were recorded from douyin.com, the 2046 and the face check's ticket during a real Login.
-The face-check code itself is in no response: the page draws it, so these tests hand the relay a PNG.
+Every response there was recorded from douyin.com, most during a real Login by scanning. The face-check code itself
+is in no response: the page draws it, so these tests hand the relay a PNG.
 """
 
 from __future__ import annotations

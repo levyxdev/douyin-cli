@@ -58,6 +58,8 @@ Google Chrome has no Linux arm64 build: there, use Debian's `chromium` package o
 
 Chrome can't use its sandbox as root, so douyin-cli turns the sandbox off when it runs as root on Linux (usual in containers). Run it as a regular user to keep the sandbox.
 
+A cloud container starts signed out each time. To keep the Session from one to the next, see [`DOUYIN_CLI_SESSION`](login.md#carry-the-session-to-the-next-cloud-container-douyin_cli_session).
+
 ### Network
 
 If the environment only reaches an allowlist of hosts, allow:

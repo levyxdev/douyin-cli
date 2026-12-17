@@ -4,7 +4,7 @@
 
 | `error.code` | Cause | Action |
 |---|---|---|
-| `NOT_SIGNED_IN` | The Profile has no live Session | [Sign in](login.md#sign-in-or-resolve-verification). |
+| `NOT_SIGNED_IN` | The Profile has no live Session, or the one from `DOUYIN_CLI_SESSION` no longer works (the message names the variable) | [Sign in](login.md#sign-in-or-resolve-verification); for the variable, [renew it](login.md#carry-the-session-to-the-next-cloud-container-douyin_cli_session). |
 | `NO_DISPLAY` | `login` needs a window, but this Linux machine has no screen | [Sign in with `login --qr`](login.md#sign-in-with-no-screen-login---qr). |
 | `VERIFICATION_REQUIRED` | Douyin showed a challenge | [Check for Verification](login.md#sign-in-or-resolve-verification). |
 | `PROFILE_BUSY` | Another douyin-cli command or the `login` window is using the Profile | Wait for it to finish (or ask the user to close the window), then retry. Run commands one at a time. |

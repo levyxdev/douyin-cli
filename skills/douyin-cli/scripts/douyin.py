@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import base64
 import contextlib
+import gzip
 import json
 import os
 import re
@@ -45,6 +46,8 @@ POST_ID_RE = re.compile(r"^\d{15,22}$")
 URL_PATHS = {"video": "video", "gallery": "note", "article": "article"}  # where douyin.com shows each kind of Post
 POST_PATH_RE = re.compile(r"/(?:video|note|article)/(\d{15,22})")
 SESSION_COOKIES = ("sessionid", "sessionid_ss")
+SESSION_ENV = "DOUYIN_CLI_SESSION"  # a Session exported from another machine's Profile (docs/adr/0002)
+FROM_ENV_MARKER = PROFILE_DIR / "douyin-cli-session-from-env"  # present while the Profile's Session came from SESSION_ENV
 ACCOUNT_TABS = {
     "likes": ("like", "aweme/favorite", "Posts you liked"),
     "favorites": ("favorite_collection", "aweme/listcollection", "Posts you saved"),
@@ -96,11 +99,24 @@ def emit_error(command: str, err: CliError) -> NoReturn:
 
 
 def not_signed_in() -> CliError:
+    if FROM_ENV_MARKER.is_file() and os.environ.get(SESSION_ENV, "").strip():
+        return env_session_failed("no longer works")
     return CliError(
         "NOT_SIGNED_IN",
         "The douyin-cli Profile has no Douyin session.",
         "Run `login` in the user's own terminal; the user signs in in the window it opens. On a machine with no "
         "screen, run `login --qr` and relay its QR codes. See references/login.md.",
+    )
+
+
+def env_session_failed(reason: str) -> CliError:
+    """NOT_SIGNED_IN for a Session that came from SESSION_ENV: only the user can replace the variable."""
+    return CliError(
+        "NOT_SIGNED_IN",
+        f"The Douyin session from {SESSION_ENV} {reason}.",
+        "Sign in again with `login --qr` (relay its QR codes to the user), then run `session export --out <file>` and ask "
+        f"the user to replace {SESSION_ENV} in the environment settings with that file's contents. Never print the "
+        "file; douyin-cli never writes the variable. See references/login.md.",
     )
 
 
@@ -669,6 +685,48 @@ def session_state(profile: Path = PROFILE_DIR) -> dict[str, Any]:
     return {"signed_in": True, "expires": expires}
 
 
+def session_source() -> str | None:
+    """Where the Profile's live Session came from: "env" (imported from SESSION_ENV), "profile" (a Login), or None."""
+    if not session_state()["signed_in"]:
+        return None
+    return "env" if FROM_ENV_MARKER.is_file() else "profile"
+
+
+def is_douyin_cookie(c: dict[str, Any]) -> bool:
+    domain = str(c.get("domain") or "").lstrip(".")
+    return domain == "douyin.com" or domain.endswith(".douyin.com")
+
+
+def encode_session(cookies: list[dict[str, Any]]) -> str:
+    """The Douyin cookies as a Playwright storageState, gzip + base64 on one line: what SESSION_ENV holds."""
+    state = {"cookies": [c for c in cookies if is_douyin_cookie(c)], "origins": []}
+    return base64.b64encode(gzip.compress(json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode())).decode()
+
+
+def decode_session(value: str) -> list[dict[str, Any]]:
+    """The Douyin cookies in an exported Session (a Playwright storageState, gzip + base64), or NOT_SIGNED_IN."""
+    try:
+        state = json.loads(gzip.decompress(base64.b64decode(value.strip(), validate=True)))
+    except (ValueError, OSError, EOFError) as exc:  # bad base64, not gzip, or not JSON
+        raise env_session_failed("could not be read") from exc
+    cookies = state.get("cookies") if isinstance(state, dict) else None
+    if not isinstance(cookies, list) or not all(
+        isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("name", "value", "domain", "path")) for c in cookies
+    ):
+        raise env_session_failed("could not be read")
+    return [c for c in cookies if is_douyin_cookie(c)]
+
+
+def has_live_session(cookies: list[dict[str, Any]]) -> bool:
+    """Like session_state, for a storageState's cookies: an expiry of -1 means none."""
+    now = datetime.now(UTC).timestamp()
+    def live(c: dict[str, Any]) -> bool:
+        expires = c.get("expires")
+        return isinstance(expires, int | float) and (expires == -1 or expires > now)
+
+    return any(c["name"] in SESSION_COOKIES and c["value"] and live(c) for c in cookies)
+
+
 CHROME_PATHS = {
     "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
     "linux": ["/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"],
@@ -818,6 +876,25 @@ async def profile_context(*, headless: bool, proxy: str | None) -> AsyncIterator
                 yield ctx
             finally:
                 await ctx.close()
+
+
+def import_env_session() -> None:
+    """Sign the Profile in with the Session in SESSION_ENV, if it is set and the Profile has no live Session."""
+    value = os.environ.get(SESSION_ENV, "").strip()
+    if not value or session_state()["signed_in"]:
+        return
+    cookies = decode_session(value)
+    if not has_live_session(cookies):
+        raise env_session_failed("has expired" if any(c["name"] in SESSION_COOKIES for c in cookies) else "holds no Douyin session")
+
+    async def add_to_profile() -> None:
+        async with profile_context(headless=True, proxy=None) as ctx:
+            await ctx.add_cookies(cookies)  # closing the context writes them to the Profile
+
+    asyncio.run(add_to_profile())
+    FROM_ENV_MARKER.touch()
+    if not session_state()["signed_in"]:
+        raise env_session_failed("did not sign the Profile in")
 
 
 async def check_access(page: Any) -> None:
@@ -1367,6 +1444,7 @@ async def login_by_scanning(*, proxy: str | None, timeout: float) -> bool:
                     while loop.time() < deadline:
                         token = await _session_token(ctx)
                         if token and token != before:
+                            FROM_ENV_MARKER.unlink(missing_ok=True)  # a Session of the Profile's own now
                             return True
                         if relay.face_code_due and (png := await _face_code_picture(page)):
                             relay.show_face_code(png)
@@ -1416,7 +1494,21 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         "profile_dir": str(PROFILE_DIR),
         "profile_exists": PROFILE_DIR.is_dir(),
         **session_state(),
+        "session_source": session_source(),
     }
+
+
+async def cmd_session_export(args: argparse.Namespace) -> dict[str, Any]:
+    """Write the Profile's Session to a file only the user can read; the value itself never reaches stdout."""
+    require_session()
+    async with profile_context(headless=True, proxy=None) as ctx:
+        value = encode_session(await ctx.cookies())
+    out = Path(args.out).expanduser()
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        os.fchmod(f.fileno(), 0o600)  # also when the file was already there
+        f.write(value + "\n")
+    return {"path": str(out.resolve()), "length": len(value)}
 
 
 async def cmd_login(args: argparse.Namespace) -> dict[str, Any]:
@@ -1457,9 +1549,14 @@ async def window_login(*, proxy: str | None, timeout: float) -> bool:
             )
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
+            before = token = await _session_token(ctx)
             # On macOS, closing the last window leaves Chrome running, so watch the pages, not the browser.
             while ctx.pages and loop.time() < deadline:
+                with contextlib.suppress(Exception):  # the user may be quitting Chrome
+                    token = await _session_token(ctx)
                 await asyncio.sleep(0.5)
+            if token != before:
+                FROM_ENV_MARKER.unlink(missing_ok=True)  # the user signed in anew: a Session of the Profile's own
             return bool(ctx.pages)
         finally:
             with contextlib.suppress(Exception):  # the user may have quit Chrome outright
@@ -1532,6 +1629,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], Any]] = {
     "read": cmd_read,
     "comments": cmd_comments,
     "download": cmd_download,
+    "session export": cmd_session_export,
 }
 
 
@@ -1544,7 +1642,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--headed", action="store_true", help="Debugging: show the browser window while reading.")
 
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("status", help="Check Chrome, the Profile, and whether it holds a Douyin session. Offline.")
+    sub.add_parser(
+        "status",
+        help=f"Check Chrome, the Profile, and whether it holds a Douyin session (imported from {SESSION_ENV} if set). Offline.",
+    )
 
     p_login = sub.add_parser("login", help="Open a window on the Profile for the user to sign in or pass verification.")
     p_login.add_argument(
@@ -1572,6 +1673,15 @@ def build_parser() -> argparse.ArgumentParser:
             )
         listing.add_argument("--full", action="store_true", help="Include available Media and Article content from the list.")
 
+    p_session = sub.add_parser("session", help="Carry the Profile's Session to another machine.")
+    session_sub = p_session.add_subparsers(dest="action", required=True)
+    p_export = session_sub.add_parser(
+        "export",
+        help=f"Write the Session to a file (mode 600) for the user to paste into {SESSION_ENV}. Prints only its path "
+        "and length, never the value.",
+    )
+    p_export.add_argument("--out", required=True, help="File to write the Session to.")
+
     target_help = "Douyin Share Text, URL, or 19-digit Post ID."
     p_read = sub.add_parser("read", help="Post metadata plus the first native batch of comments.")
     p_read.add_argument("target", help=target_help)
@@ -1595,8 +1705,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    cmd = args.command
+    cmd = " ".join(filter(None, (args.command, getattr(args, "action", None))))
     try:
+        if cmd != "login":  # `login` makes a new Session; the variable would only stand in its way
+            import_env_session()
         result = COMMANDS[cmd](args)
         if asyncio.iscoroutine(result):
             result = asyncio.run(result)

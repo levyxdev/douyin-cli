@@ -1056,19 +1056,28 @@ class PageTraffic:
         self.paths = paths
         self.receive = receive
         self.pending: dict[int, Any] = {}
-        self.navigations = 0
+        self.documents = 0
+        self.loading_document = True
         page.on("framenavigated", self.navigate)
         page.on("request", self.request)
         page.on("response", self.response)
         page.on("requestfailed", self.discard)
 
     def navigate(self, frame: Any) -> None:
-        if frame == self.page.main_frame:
-            self.navigations += 1
+        # Douyin updates history several times while mounting a single tab.
+        # Playwright also emits framenavigated for those same-document changes.
+        if frame == self.page.main_frame and self.loading_document:
+            self.loading_document = False
+            self.documents += 1
             self.pending.clear()
 
     def request(self, request: Any) -> None:
-        if self.navigations != 1:
+        if request.resource_type == "document":
+            with contextlib.suppress(Exception):  # a navigation can precede frame creation
+                if request.frame == self.page.main_frame:
+                    self.loading_document = True
+            return
+        if self.loading_document or self.documents != 1:
             return
         url = urlparse(request.url)
         if url.hostname == "www.douyin.com" and url.path.rstrip("/") in self.paths:
@@ -1994,7 +2003,10 @@ class AccountPage:
         self.traffic = PageTraffic(page, {f"/aweme/v1/web/{endpoint}"}, self.batches.capture)
 
     def matches(self, page: Any, command: str) -> bool:
-        return self.command == command and self.page == page and self.url == page.url and self.traffic.navigations == 1
+        return (
+            self.command == command and self.page == page and self.url == page.url
+            and self.traffic.documents == 1 and not self.traffic.loading_document
+        )
 
     def detach(self) -> None:
         self.traffic.detach()

@@ -36,7 +36,7 @@ class Page:
 
     async def emit(self, endpoint, body):
         url = "https://www.douyin.com/aweme/v1/web/" + endpoint
-        request = SimpleNamespace(frame=self, url=url)
+        request = SimpleNamespace(frame=self, url=url, resource_type="fetch")
         self.events["request"](request)
         self.old = SimpleNamespace(url=url, request=request, status=200, ok=True, json=AsyncMock(return_value=body))
         event = self.events["response"](self.old)

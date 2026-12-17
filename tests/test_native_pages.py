@@ -47,7 +47,9 @@ class Replay:
 
     async def deliver(self, responses):
         for r in responses:
-            r.request = SimpleNamespace(frame=self, url=r.url)
+            for _ in range(getattr(r, "history_updates", 0)):
+                self.events["framenavigated"](self)
+            r.request = SimpleNamespace(frame=self, url=r.url, resource_type="fetch")
             self.events["request"](r.request)
             result = self.events["response"](r)
             if inspect.isawaitable(result):
@@ -479,3 +481,14 @@ def test_empty_article_info_does_not_hide_a_video(cli, tmp_path, cdn):
     data = run("favorites", "--download", "-o", str(tmp_path))["data"]
     assert data["results"][0]["type"] == "video"
     assert (tmp_path / (PID + ".mp4")).read_bytes() == b"video"
+
+
+def test_history_updates_on_the_same_document_keep_prefetched_batches(cli):
+    browser, run = cli
+    first = favorite(fixture("detail_video.json")["aweme_detail"])
+    second = favorite(fixture("detail_gallery.json")["aweme_detail"], cursor=11, more=False)
+
+    second.history_updates = 3
+    browser.initial = [first, second]
+    out = run("favorites", "--page", "2")
+    assert out["ok"] and out["data"]["posts"][0]["type"] == "gallery"

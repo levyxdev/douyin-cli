@@ -16,7 +16,9 @@ If a headless test encounters Verification, close its context and check the same
 
 ## Sign in or resolve Verification
 
-Run `login` in the user's terminal. If you cannot run it there, give the user the command and wait for them to finish.
+If a read returns `VERIFICATION_REQUIRED` with a window already visible, ask the user to complete the challenge there. The CLI leaves that window available for up to 15 minutes. Automation has stopped. Wait for the user and issue a new command to resume. A headless read releases the Profile on Verification.
+
+For sign-in or a headless challenge on a desktop, run `login` in the user's terminal. If you cannot run it there, give the user the command and wait for them to finish.
 
 ```bash
 uv run <skill-dir>/scripts/douyin.py login
@@ -77,7 +79,7 @@ A cloud agent's container, and the Profile in it, is thrown away when the sessio
 3. The user pastes its contents as the value of `DOUYIN_CLI_SESSION` in the settings of a **personal environment used only for douyin-cli**. In Claude Code on the web: the cloud environment menu in the session's title bar, then Edit, under environment variables (not network secrets: Chrome needs the cookies inside the container). A new session picks it up. douyin-cli never writes the variable itself.
 4. Delete the file once the user has the value: `rm /tmp/douyin-session.txt`.
 
-From then on, any command (except `login`) in a container whose Profile has no live Session imports the variable into the Profile first; nothing to run. `status` then says `"session_source": "env"`.
+From then on, any command (except `login` and `close`) in a container whose Profile has no live Session imports the variable into the Profile first; nothing to run. `status` then says `"session_source": "env"`.
 
 Tell the user, before they paste it:
 
@@ -98,7 +100,7 @@ When the variable's Session no longer works (expired, revoked, or unreadable), c
 
 ## Sign out
 
-Delete the Profile; this also removes every other trace of the session:
+Run `close` to release an idle browser first. Delete the Profile; this also removes every other trace of the session:
 
 ```bash
 rm -rf ~/.config/douyin-cli/browser-profile

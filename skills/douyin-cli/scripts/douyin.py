@@ -21,7 +21,9 @@ import asyncio
 import base64
 import contextlib
 import gzip
+import hashlib
 import json
+import multiprocessing
 import os
 import re
 import select
@@ -29,11 +31,15 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterator
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
@@ -89,11 +95,12 @@ class CliError(Exception):
     def __init__(self, code: str, message: str, hint: str) -> None:
         super().__init__(message)
         self.code, self.message, self.hint = code, message, hint
+        self.data: dict | None = None
 
 
 def emit_error(command: str, err: CliError) -> NoReturn:
     emit_json(
-        {"ok": False, "command": command, "error": {"code": err.code, "message": err.message, "hint": err.hint}},
+        {"ok": False, "command": command, **error_payload(err)},
         exit_code=1,
     )
 
@@ -263,7 +270,7 @@ def _article(a: dict[str, Any], *, partial: bool = False) -> dict[str, Any] | No
             return None
         info = {}
     markdown = _json_field(info.get("article_content")).get("markdown")
-    if not partial and not isinstance(markdown, str):
+    if not partial and not isinstance(markdown, str) and a.get("aweme_type") != ARTICLE_TYPE:
         return None
     page_extras = _json_field(info.get("fe_data"))
     return {
@@ -284,7 +291,7 @@ def post_unavailable(post_id: str, reason: str) -> CliError:
     )
 
 
-def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
+def parse_post(detail: dict[str, Any], post_id: str, *, for_download: bool = False) -> dict[str, Any]:
     """Turn an aweme/detail response into the Post shape, or raise POST_UNAVAILABLE."""
     a = detail.get("aweme_detail")
     if not isinstance(a, dict) or not a.get("aweme_id"):
@@ -293,7 +300,7 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     reason = unavailable_reason(a, listing=False)
     if reason:
         raise post_unavailable(post_id, reason)
-    return post_fields(a, partial=False)
+    return post_fields(a, partial=False, for_download=for_download)
 
 
 def unavailable_reason(a: dict, *, listing: bool = True) -> str | None:
@@ -318,13 +325,13 @@ def unavailable_reason(a: dict, *, listing: bool = True) -> str | None:
     return None
 
 
-def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
+def post_fields(a: dict, *, partial: bool, for_download: bool = False) -> dict[str, Any]:
     """Use the same allowlist for details and sparse list entries."""
-    article = _article(a, partial=partial)
+    article = _article(a, partial=partial or for_download)
     images = [
-        {"urls": _urls(img), "width": img.get("width"), "height": img.get("height")}
+        {"urls": _urls(img), "width": _mapping(img).get("width"), "height": _mapping(img).get("height")}
         for img in _rows(article["pictures"] if article else a.get("images"))
-        if _urls(img)
+        if for_download or _urls(img)
     ]
     video = _mapping(a.get("video"))
     duration = a.get("duration") or video.get("duration")
@@ -332,9 +339,9 @@ def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
     kind = None
     if article:
         kind = "article"
-    elif images or (partial and source == GALLERY_TYPE):
+    elif images or ((partial or for_download) and source == GALLERY_TYPE):
         kind = "gallery"
-    elif video.get("bit_rate") or duration or (partial and source == VIDEO_TYPE):
+    elif video.get("bit_rate") or duration or ((partial or for_download) and source == VIDEO_TYPE):
         kind = "video"
     elif not partial:
         # Neither a gallery nor an Article, and no video stream: a kind of Post this tool does not know yet.
@@ -438,22 +445,26 @@ def more_after(pages: list[dict], last: int) -> bool:
     return len(pages) > last or bool(pages and pages[-1].get("has_more"))
 
 
+def exclusion(item: dict, since: float | None) -> str | None:
+    reason = unavailable_reason(item)
+    if reason or since is None:
+        return reason
+    created = item.get("create_time")
+    if created is None or _iso(created) is None:
+        return "missing publication time"
+    return "before --since" if created < since else None
+
+
 def parse_list(
     pages: list[dict], selection: PageRange = (1, 1), *, full: bool = False, my_posts: bool = False, since: float | None = None
 ) -> dict:
     posts, skipped = [], []
     for item in selected_items(pages, selection, "aweme_list", "aweme_id"):
-        reason = unavailable_reason(item)
+        reason = exclusion(item, since)
         if reason:
-            skipped.append({"post_id": str(item["aweme_id"]) if item.get("aweme_id") else None, "reason": reason})
+            if reason != "before --since":
+                skipped.append({"post_id": str(item["aweme_id"]) if item.get("aweme_id") else None, "reason": reason})
             continue
-        if since is not None:
-            created = item.get("create_time")
-            if created is None or _iso(created) is None:
-                skipped.append({"post_id": item.get("aweme_id"), "reason": "missing publication time"})
-                continue
-            if created < since:
-                continue
         post = post_fields(item, partial=True)
         if my_posts:
             plays = _mapping(item.get("statistics")).get("play_count")
@@ -602,8 +613,7 @@ def embedded_detail(node: dict[str, Any]) -> dict[str, Any]:
             "music": {"title": _d(music.get("title")), "play_url": {"url_list": _src_list(music.get("playUrl"))}},
             "images": [
                 {"url_list": _src_list(im.get("urlList")), "width": _d(im.get("width")), "height": _d(im.get("height"))}
-                for im in det.get("images") or []
-                if isinstance(im, dict)
+                for im in map(_mapping, det.get("images") or [])
             ],
             "video": {
                 "width": _d(video.get("width")),
@@ -783,7 +793,7 @@ def _xvfb_failed(reason: str) -> CliError:
 
 
 @contextlib.contextmanager
-def virtual_display(*, headless: bool) -> Iterator[str | None]:
+def virtual_display(*, headless: bool) -> Generator[str | None]:
     """The X display a headed Chrome should use: None when headless or a screen exists; else a private Xvfb's.
 
     On Linux with no DISPLAY (a server or cloud container), starts Xvfb on a free display number
@@ -866,7 +876,7 @@ async def open_profile(pw: Any, *, headless: bool, proxy: str | None, display: s
 
 
 @contextlib.asynccontextmanager
-async def profile_context(*, headless: bool, proxy: str | None) -> AsyncIterator[Any]:
+async def profile_context(*, headless: bool, proxy: str | None) -> AsyncGenerator[Any]:
     from playwright.async_api import async_playwright
 
     with virtual_display(headless=headless) as display:
@@ -906,19 +916,12 @@ async def check_access(page: Any) -> None:
         raise not_signed_in()
 
 
-def batch_failure(field: str) -> CliError:
-    kind = "Post" if field == "aweme_list" else "comment"
-    return CliError(
-        "FETCH_FAILED",
-        f"Could not load the next {kind} batch.",
-        "Check the network or --proxy and retry once. See references/troubleshooting.md.",
-    )
-
-
 class BatchStream:
     """Queue responses at header arrival so asynchronous body reads keep the browser's order."""
 
-    def __init__(self, field: str, id_field: str) -> None:
+    def __init__(self, field: str, id_field: str, endpoint: str = "comment/list", *, headed: bool = False) -> None:
+        self.endpoint = endpoint
+        self.headed = headed
         self.field = field
         self.id_field = id_field
         self.responses: asyncio.Queue[Any] = asyncio.Queue()
@@ -927,7 +930,8 @@ class BatchStream:
         self.ended = False
 
     def capture(self, response: Any) -> None:
-        self.responses.put_nowait(response)
+        if not self.ended:
+            self.responses.put_nowait(response)
 
     def append(self, body: dict, *, embedded: bool = False) -> None:
         ids = tuple(str(row.get(self.id_field) or "") for row in body.get(self.field) or [] if isinstance(row, dict))
@@ -938,15 +942,27 @@ class BatchStream:
             # Embedded comments may underreport has_more. An API end is definitive.
             self.ended = not embedded and not body["has_more"]
 
-    async def receive(self) -> None:
-        response = await self.responses.get()
+    def failure(self) -> CliError:
+        return CliError(
+            "FETCH_FAILED",
+            f"Missing or invalid {self.endpoint} response for batch {len(self.pages) + 1} ({self.field}).",
+            "Check the network or --proxy and retry once. See references/troubleshooting.md.",
+        )
+
+    async def receive(self, page: Any) -> None:
+        while True:
+            try:
+                response = await asyncio.wait_for(self.responses.get(), 0.4)
+                break
+            except TimeoutError:
+                await check_access(page)
         if response.status == 401:
             raise not_signed_in()
         if not response.ok:
-            raise batch_failure(self.field)
+            raise self.failure()
         body = await response.json()
         if not isinstance(body, dict):
-            raise batch_failure(self.field)
+            raise self.failure()
         message = str(body.get("status_msg") or "")
         if "登录" in message or "login" in message.lower():
             raise not_signed_in()
@@ -958,7 +974,7 @@ class BatchStream:
             or self.field not in body
             or not isinstance(body[self.field], list | None)
         ):
-            raise batch_failure(self.field)
+            raise self.failure()
         self.append(body)
 
     def needs_comment_tab(self, last: int, limit: int | None) -> bool:
@@ -979,9 +995,11 @@ class BatchStream:
             try:
                 async with asyncio.timeout(DETAIL_WAIT_S):
                     while not self.ended and not self.responses.empty():
-                        await self.receive()
+                        if self.field == "aweme_list" and len(self.pages) >= last:
+                            break
+                        await self.receive(page)
                     await check_access(page)
-                    if self.ended:
+                    if self.ended or (self.field == "aweme_list" and len(self.pages) >= last):
                         return self.pages
                     if not self.responses.empty():
                         continue
@@ -989,16 +1007,63 @@ class BatchStream:
                         return self.pages
                     before = len(self.pages)
                     if before:
+                        if self.headed:
+                            await asyncio.sleep(0.25)
+                            if not self.responses.empty():
+                                continue
                         await page.mouse.move(1100 if self.field == "comments" else 640, 600)
                         if self.responses.empty():
                             await page.mouse.wheel(0, 4000)
                     while not self.ended and len(self.pages) == before:
-                        await self.receive()
+                        await self.receive(page)
             except Exception as exc:  # noqa: BLE001 - classify unreadable or missing browser responses
                 await check_access(page)
                 if isinstance(exc, CliError):
                     raise
-                raise batch_failure(self.field) from exc
+                raise self.failure() from exc
+
+
+class PageTraffic:
+    """Only accept responses to requests issued by this navigation's main frame."""
+
+    def __init__(self, page: Any, paths: set[str], receive: Callable[[Any], Any]) -> None:
+        self.page = page
+        self.paths = paths
+        self.receive = receive
+        self.pending: dict[int, Any] = {}
+        self.navigations = 0
+        page.on("framenavigated", self.navigate)
+        page.on("request", self.request)
+        page.on("response", self.response)
+        page.on("requestfailed", self.discard)
+
+    def navigate(self, frame: Any) -> None:
+        if frame == self.page.main_frame:
+            self.navigations += 1
+            self.pending.clear()
+
+    def request(self, request: Any) -> None:
+        if self.navigations != 1:
+            return
+        url = urlparse(request.url)
+        if url.hostname == "www.douyin.com" and url.path.rstrip("/") in self.paths:
+            with contextlib.suppress(Exception):  # a service worker request has no frame
+                if request.frame == self.page.main_frame:
+                    self.pending[id(request)] = request
+
+    def discard(self, request: Any) -> None:
+        self.pending.pop(id(request), None)
+
+    def response(self, response: Any) -> Any:
+        if self.pending.pop(id(response.request), None) is response.request:
+            return self.receive(response)
+
+    def detach(self) -> None:
+        self.page.remove_listener("framenavigated", self.navigate)
+        self.page.remove_listener("request", self.request)
+        self.page.remove_listener("response", self.response)
+        self.page.remove_listener("requestfailed", self.discard)
+        self.pending.clear()
 
 
 class PostPage:
@@ -1010,6 +1075,7 @@ class PostPage:
         self.details: dict[str, dict[str, Any]] = {}
         self.comments: dict[str, BatchStream] = defaultdict(lambda: BatchStream("comments", "cid"))
         self.page: Any = None
+        self.traffic: PageTraffic | None = None
 
     async def _on_response(self, resp: Any) -> None:
         parsed = urlparse(resp.url)
@@ -1032,7 +1098,7 @@ class PostPage:
     async def open(self, url: str) -> dict[str, Any]:
         """Navigate and return the Post's aweme/detail response."""
         self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
-        self.page.on("response", self._on_response)
+        self.traffic = PageTraffic(self.page, {"/aweme/v1/web/aweme/detail", "/aweme/v1/web/comment/list"}, self._on_response)
         try:
             await self.page.goto(url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
         except Exception as exc:  # noqa: BLE001
@@ -1045,6 +1111,7 @@ class PostPage:
         loop = asyncio.get_running_loop()
         start = loop.time()
         while loop.time() < start + DETAIL_WAIT_S:
+            await check_access(self.page)
             self.post_id = self.post_id or post_id_from_url(self.page.url)
             if self.post_id and self.post_id in self.details:
                 return self.details[self.post_id]
@@ -1112,15 +1179,14 @@ async def fetch_post(
     *,
     comments: int | None,
     selection: PageRange = (1, 1),
-    headless: bool,
-    proxy: str | None,
+    ctx: Any,
     then: Callable[[Any, dict[str, Any]], Awaitable[Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, Any]:
     """Open the Post in the Profile; return (post, comments or None, result of `then`)."""
-    async with profile_context(headless=headless, proxy=proxy) as ctx:
-        page = PostPage(ctx, post_id)
+    page = PostPage(ctx, post_id)
+    try:
         detail = await page.open(url)
-        post = parse_post(detail, page.post_id or "")
+        post = parse_post(detail, page.post_id or "", for_download=then is not None)
         got = None
         if comments != 0:
             count = (detail["aweme_detail"].get("statistics") or {}).get("comment_count")
@@ -1128,6 +1194,9 @@ async def fetch_post(
             got = parse_comments(pages, post["post_id"], comments, selection)
         extra = await then(ctx, post) if then else None
         return post, got, extra
+    finally:
+        if page.traffic:
+            page.traffic.detach()
 
 
 # --------------------------------------------------------------------------- download
@@ -1161,93 +1230,236 @@ def _ext_for_content_type(content_type: str | None, default_ext: str) -> str:
     return CONTENT_TYPE_EXTS.get(mime, default_ext)
 
 
-async def download_media(
-    post: dict[str, Any],
+class MediaFile(NamedTuple):
+    kind: str
+    stem: str
+    extension: str
+    urls: list[str]
+    position: int | None = None
+    text: str | None = None
+
+
+def requested_files(post: dict, media: bool, cover: bool, music: bool, desc: bool) -> Iterator[MediaFile]:
+    pid, sources = post["post_id"], post["media"]
+    if media:
+        article = post.get("article")
+        if article:
+            body = article.get("markdown")
+            yield MediaFile("article", f"{pid}_article", ".md", [], text=body + "\n" if body and body.strip() else None)
+        for n, image in enumerate(sources["images"], 1):
+            yield MediaFile("image", f"{pid}_{n:02d}", ".jpg", image["urls"], n)
+        if not article and not sources["images"]:
+            if post.get("type") == "gallery":
+                yield MediaFile("image", f"{pid}_01", ".jpg", [], 1)
+            else:
+                yield MediaFile("video", pid, ".mp4", (sources["video"] or {}).get("urls", []))
+    if cover:
+        yield MediaFile("cover", f"{pid}_cover", ".jpg", sources["cover"])
+    if music:
+        yield MediaFile("music", f"{pid}_music", ".mp3", (sources["music"] or {}).get("urls", []))
+    if desc:
+        caption = post.get("desc")
+        yield MediaFile("desc", f"{pid}_desc", ".txt", [], text=caption if isinstance(caption, str) else None)
+
+
+def checksum(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+class DownloadDirectory:
+    def __init__(self, path: Path, overwrite: bool):
+        self.path = path.resolve()
+        self.path.mkdir(parents=True, exist_ok=True)
+        self.record = self.path / ".douyin-downloads.json"
+        self.overwrite = overwrite
+        try:
+            entries = json.loads(self.record.read_text("utf-8")) if self.record.exists() else {}
+            if self.record.is_symlink() or not isinstance(entries, dict) or not all(
+                self.valid(stem, row) for stem, row in entries.items()
+            ):
+                raise ValueError
+            self.entries = entries
+        except (ValueError, OSError):
+            self.entries = None
+
+    @staticmethod
+    def valid(stem: str, row: dict) -> bool:
+        if not isinstance(row, dict) or not isinstance(row.get("post_id"), str) or not POST_ID_RE.fullmatch(row["post_id"]):
+            return False
+        position = _nonnegative_int(row.get("position"))
+        suffixes = {"article": "_article", "desc": "_desc", "music": "_music", "cover": "_cover", "video": ""}
+        if position:
+            suffixes["image"] = f"_{position:02d}"
+        kind = row.get("kind")
+        return (
+            isinstance(kind, str) and kind in suffixes and stem == row["post_id"] + suffixes[kind]
+            and isinstance(row.get("filename"), str) and Path(row["filename"]).stem == stem
+            and Path(row["filename"]).name == row["filename"]
+            and Path(row["filename"]).suffix in {*CONTENT_TYPE_EXTS.values(), ".md", ".txt"}
+            and _nonnegative_int(row.get("bytes")) is not None and isinstance(row.get("sha256"), str)
+            and bool(re.fullmatch("[a-f0-9]{64}", row["sha256"]))
+        )
+
+    def existing(self, item: MediaFile) -> Path | None:
+        if self.entries is None:
+            raise ValueError("damaged .douyin-downloads.json")
+        if self.overwrite:
+            return None
+        row = self.entries.get(item.stem)
+        if row:
+            dest = self.path / row["filename"]
+            if dest.is_file() and not dest.is_symlink():
+                if dest.stat().st_size != row["bytes"] or checksum(dest) != row["sha256"]:
+                    raise ValueError("modified file")
+                return dest
+        if any(self.path.glob(item.stem + ".*")):
+            raise ValueError("unrecognized file")
+        return None
+
+    def publish(self, item: MediaFile, part: Path, extension: str) -> Path:
+        dest = self.path / (item.stem + extension)
+        digest = checksum(part)
+        assert self.entries is not None
+        if self.overwrite:
+            part.replace(dest)
+        else:
+            os.link(part, dest)  # fail atomically if another file appeared during the transfer
+        self.entries[item.stem] = {
+            "post_id": item.stem.split("_")[0], "kind": item.kind, "position": item.position,
+            "filename": dest.name, "bytes": dest.stat().st_size, "sha256": digest,
+        }
+        with tempfile.NamedTemporaryFile(dir=self.path, delete_on_close=False) as f:
+            f.write(json.dumps(self.entries, ensure_ascii=False).encode())
+            f.close()
+            Path(f.name).replace(self.record)
+        return dest
+
+
+async def transfer(item: MediaFile, part: Path, client: httpx.AsyncClient, fallback: Fallback | None) -> str:
+    if item.text is not None:
+        part.write_text(item.text, encoding="utf-8")
+        return item.extension
+    error = "missing text" if item.kind in ("article", "desc") else "no URL available"
+    for url in item.urls:
+        try:
+            async with client.stream("GET", url) as response:
+                if response.status_code != 200:
+                    error = f"HTTP {response.status_code}"
+                    continue
+                with part.open("wb") as f:
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        f.write(chunk)
+                if part.stat().st_size:
+                    return _ext_for_content_type(response.headers.get("content-type"), item.extension)
+                error = "empty response"
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            error = type(exc).__name__
+    if fallback and item.urls:
+        try:
+            status, content_type, body = await fallback(item.urls[0])
+            if status == 200 and body:
+                part.write_bytes(body)
+                return _ext_for_content_type(content_type, item.extension)
+            error += f"; browser session: HTTP {status}"
+        except CliError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep individual browser transfer errors local to the file
+            error += f"; browser session: {type(exc).__name__}"
+    raise ValueError(error)
+
+
+async def save_posts(
+    posts: list[tuple[dict, dict]],
     out_dir: Path,
     *,
     save_media: bool = True,
     save_cover: bool = False,
     save_music: bool = False,
     save_desc: bool = False,
+    overwrite: bool = False,
     proxy: str | None = None,
     fallback: Fallback | None = None,
-) -> dict[str, Any]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    post_id = post["post_id"]
-    media = post["media"]
-    saved: dict[str, Any] = {"output_dir": str(out_dir.resolve()), "files": [], "failed": []}
+    page: Any = None,
+) -> None:
+    if not posts:
+        return
+    directory = DownloadDirectory(out_dir, overwrite)
+
+    jobs = []
+    for post, saved in posts:
+        if not POST_ID_RE.fullmatch(post["post_id"]):
+            raise post_unavailable(post["post_id"], "invalid Post ID")
+        for item in requested_files(post, save_media, save_cover, save_music, save_desc):
+            jobs.append((saved, item))
+
+    async def save(item: MediaFile) -> tuple[str, dict]:
+        try:
+            dest = directory.existing(item)
+            group = "reused" if dest else "files"
+            if not dest:
+                with tempfile.NamedTemporaryFile(dir=directory.path, suffix=".part", delete_on_close=False) as f:
+                    f.close()
+                    part = Path(f.name)
+                    extension = await transfer(item, part, client, fallback)
+                    dest = directory.publish(item, part, extension)
+            return group, {"kind": item.kind, "path": str(dest), "bytes": dest.stat().st_size}
+        except (OSError, ValueError) as exc:
+            return "failed", {"kind": item.kind, "name": item.stem + item.extension, "error": str(exc)}
 
     async with httpx.AsyncClient(headers=DOWNLOAD_HEADERS, follow_redirects=True, timeout=60.0, proxy=proxy) as client:
-
-        def record(dest: Path, kind: str) -> None:
-            saved["files"].append({"kind": kind, "path": str(dest.resolve()), "bytes": dest.stat().st_size})
-
-        def write_text(name: str, text: str, kind: str) -> None:
-            dest = out_dir / name
-            dest.write_text(text, encoding="utf-8")
-            record(dest, kind)
-
-        async def save(urls: list[str], stem: str, default_ext: str, kind: str) -> None:
-            last_error = "no URL available"
-            # Stream into a .part file so a broken transfer never leaves a truncated file under the final name.
-            part = out_dir / f"{stem}.part"
-            for u in urls:
+        finished = 0
+        try:
+            for group in batched(jobs, 3):
+                if page:
+                    await check_access(page)
+                tasks = [asyncio.create_task(save(item)) for _, item in group]
                 try:
-                    async with client.stream("GET", u) as r:
-                        if r.status_code != 200:
-                            last_error = f"HTTP {r.status_code}"
-                            continue
-                        dest = out_dir / f"{stem}{_ext_for_content_type(r.headers.get('content-type'), default_ext)}"
-                        with part.open("wb") as f:
-                            async for chunk in r.aiter_bytes(chunk_size=65536):
-                                f.write(chunk)
-                    part.replace(dest)
-                    record(dest, kind)
-                    return
-                except Exception as exc:  # noqa: BLE001 - try the next URL
-                    part.unlink(missing_ok=True)
-                    last_error = f"{type(exc).__name__}: {exc}"
-            if fallback and urls:
-                try:
-                    status, ctype, body = await fallback(urls[0])
-                    if status == 200 and body:
-                        dest = out_dir / f"{stem}{_ext_for_content_type(ctype, default_ext)}"
-                        part.write_bytes(body)
-                        part.replace(dest)
-                        record(dest, kind)
-                        return
-                    last_error = f"{last_error}; browser session: HTTP {status}"
-                except Exception as exc:  # noqa: BLE001
-                    part.unlink(missing_ok=True)
-                    last_error = f"{last_error}; browser session: {type(exc).__name__}"
-            saved["failed"].append({"kind": kind, "name": f"{stem}{default_ext}", "error": last_error})
+                    pending = set(tasks)
+                    while pending:
+                        _, pending = await asyncio.wait(pending, timeout=0.4)
+                        if page:
+                            await check_access(page)
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+                    for (saved, item), outcome in zip(group, outcomes, strict=True):
+                        if not saved:
+                            saved.update(output_dir=str(directory.path), files=[], reused=[], failed=[])
+                        if isinstance(outcome, BaseException):
+                            if not isinstance(outcome, asyncio.CancelledError):
+                                raise outcome
+                            saved["failed"].append({"kind": item.kind, "name": item.stem + item.extension, "error": "interrupted"})
+                        else:
+                            key, entry = outcome
+                            saved[key].append(entry)
+                    finished += len(group)
+        except CliError as err:
+            for saved, item in jobs[finished:]:
+                if saved:
+                    saved["failed"].append({"kind": item.kind, "name": item.stem + item.extension, "error": err.code})
+            raise
 
-        if save_media:
-            article = post.get("article")
-            if article:
-                write_text(f"{post_id}_article.md", article["markdown"] + "\n", "article")
-            if media["images"]:
-                for idx, img in enumerate(media["images"], start=1):
-                    await save(img["urls"], f"{post_id}_{idx:02d}", ".jpg", "image")
-            elif media["video"]:
-                await save(media["video"]["urls"], post_id, ".mp4", "video")
-            elif not article:
-                saved["failed"].append({"kind": "video", "name": f"{post_id}.mp4", "error": "post has no media URL"})
-        if save_cover and media["cover"]:
-            await save(media["cover"], f"{post_id}_cover", ".jpg", "cover")
-        if save_music and media["music"]:
-            await save(media["music"]["urls"], f"{post_id}_music", ".mp3", "music")
 
-        if save_desc:
-            write_text(f"{post_id}_desc.txt", post.get("desc", ""), "desc")
-
+async def download_media(post: dict, out_dir: Path, **options: Any) -> dict:
+    saved = {"output_dir": str(out_dir.resolve()), "files": [], "reused": [], "failed": []}
+    try:
+        await save_posts([(post, saved)], out_dir, **options)
+    except CliError as err:
+        err.data = {"post_id": post["post_id"], "download": saved}
+        raise
     return saved
 
 
 def browser_fallback(ctx: Any) -> Fallback:
     async def fetch(url: str) -> tuple[int, str, bytes]:
         resp = await ctx.request.get(url, headers={"Referer": DOUYIN_HOME}, timeout=120_000)
-        return resp.status, resp.headers.get("content-type", ""), await resp.body()
+        try:
+            return resp.status, resp.headers.get("content-type", ""), await resp.body()
+        finally:
+            await resp.dispose()
 
     return fetch
 
@@ -1568,61 +1780,189 @@ def require_session() -> None:
         raise not_signed_in()
 
 
-async def cmd_list(args: argparse.Namespace) -> dict[str, Any]:
-    require_session()
-    tab, endpoint, _ = ACCOUNT_TABS[args.command]
-    async with profile_context(headless=not args.headed, proxy=args.proxy) as ctx:
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        batches = BatchStream("aweme_list", "aweme_id")
-
-        def capture(response: Any) -> None:
-            url = urlparse(response.url)
-            if url.hostname == "www.douyin.com" and url.path.rstrip("/") == f"/aweme/v1/web/{endpoint}":
-                batches.capture(response)
-
-        page.on("response", capture)
-        await page.goto(f"{DOUYIN_HOME}user/self?showTab={tab}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-        pages = await batches.collect(page, args.page[1])
-        return parse_list(pages, args.page, full=args.full, my_posts=args.command == "posts", since=getattr(args, "since", None))
+def download_arguments(args: argparse.Namespace, ctx: Any) -> dict[str, Any]:
+    return dict(
+        out_dir=Path(args.out).expanduser(), save_media=not args.no_media, save_cover=args.cover,
+        save_music=args.music, save_desc=args.desc, overwrite=args.overwrite, proxy=args.proxy,
+        fallback=browser_fallback(ctx), page=ctx.pages[0],
+    )
 
 
-async def cmd_read(args: argparse.Namespace) -> dict[str, Any]:
+async def download_selection(args: argparse.Namespace, ctx: Any, stream: BatchStream, page: Any) -> dict:
+    results: list[dict] = []
+    summary = dict.fromkeys(("complete", "partial", "failed", "skipped", "new", "reused"), 0)
+    missing = dict.fromkeys(args.only or [])
+    def select(item: dict, pending: list) -> None:
+        pid = str(item.get("aweme_id") or "")
+        if args.only and pid not in missing:
+            return
+        missing.pop(pid, None)
+        result: dict = {"post_id": pid or None, "aweme_type": item.get("aweme_type")}
+        reason = exclusion(item, getattr(args, "since", None))
+        if not reason:
+            source = item.get("aweme_type")
+            if source == 101:
+                reason = "non-Post card"
+            elif source not in (VIDEO_TYPE, GALLERY_TYPE, ARTICLE_TYPE, None):
+                reason = "UNSUPPORTED_POST"
+            elif not POST_ID_RE.fullmatch(pid):
+                reason = "missing or invalid Post ID"
+            elif args.no_media and not (args.cover or args.music or args.desc):
+                reason = "no files requested"
+        if reason:
+            result.update(status="skipped", reason=reason)
+        else:
+            post = post_fields(item, partial=True, for_download=True)
+            result.update(type=post["type"], download={})
+            pending.append((post, result["download"]))
+        results.append(result)
+    stopped = None
+    try:
+        for number in range(args.page[0], args.page[1] + 1):
+            pages = await stream.collect(page, number)
+            pending = []
+            for item in selected_items(pages, (number, number), "aweme_list", "aweme_id"):
+                select(item, pending)
+            await save_posts(pending, **download_arguments(args, ctx))
+            if number >= len(pages) and stream.ended:
+                break
+    except CliError as exc:
+        stopped = exc
+
+    completed = []
+    for result in results:
+        if "download" in result and not result["download"]:
+            continue
+        if dl := result.get("download"):
+            present = dl["files"] or dl["reused"]
+            status = ("partial" if present else "failed") if dl["failed"] else "complete"
+            result["status"] = status
+            summary["new"] += len(dl["files"])
+            summary["reused"] += len(dl["reused"])
+        completed.append(result)
+        summary[result["status"]] += 1
+    data = {"summary": summary, "missing_ids": list(missing), "results": completed, "has_more": more_after(stream.pages, args.page[1])}
+    if stopped:
+        stopped.data = data
+        raise stopped
+    return data
+
+
+class ProfileBrowser:
+    """Own one persistent context and only the live list on its current page."""
+
+    def __init__(self) -> None:
+        self.stack = contextlib.AsyncExitStack()
+        self.ctx: Any = None
+        self.options: tuple[bool, str | None] | None = None
+        self.challenge_until: float | None = None
+        self.token = None
+        self.listing: AccountPage | None = None
+
+    def forget(self) -> None:
+        if self.listing:
+            self.listing.detach()
+            self.listing = None
+
+    async def close(self) -> None:
+        self.forget()
+        if self.ctx and self.options and self.options[0] and self.ctx.pages:
+            await asyncio.sleep(0.25)
+        self.challenge_until = None
+        self.ctx = None
+        with contextlib.suppress(Exception):  # the user may have quit Chrome
+            await self.stack.aclose()
+
+    async def run(self, args: argparse.Namespace) -> dict:
+        options = (args.headed, args.proxy)
+        if self.ctx and (options != self.options or not self.ctx.pages or self.token != await _session_token(self.ctx)):
+            await self.close()
+        if not self.ctx:
+            self.ctx = await self.stack.enter_async_context(profile_context(headless=not args.headed, proxy=args.proxy))
+            self.token = await _session_token(self.ctx)
+            self.options = options
+        if args.command not in ACCOUNT_TABS:
+            self.forget()
+        try:
+            if self.challenge_until and self.ctx.pages:
+                await check_access(self.ctx.pages[0])
+                self.challenge_until = None
+            if args.headed:
+                await asyncio.sleep(0.25)
+            return await COMMANDS[args.command](args, self)
+        except CliError as err:
+            self.forget()
+            if err.code == "VERIFICATION_REQUIRED":
+                if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+                    err.hint = "Stop here. Verification needs a visible screen. QR Login cannot resolve a read challenge."
+                elif args.headed:
+                    self.challenge_until = self.challenge_until or asyncio.get_running_loop().time() + LOGIN_TIMEOUT_S
+                    err.hint = "Complete Verification in the open window within 15 minutes, then issue a new command."
+                    raise
+                await self.close()
+            elif err.code == "NOT_SIGNED_IN":
+                await self.close()
+            raise
+        except Exception:
+            self.forget()
+            raise
+
+
+class AccountPage:
+    def __init__(self, page: Any, command: str, *, headed: bool = False) -> None:
+        self.page = page
+        self.command = command
+        tab, endpoint, _ = ACCOUNT_TABS[command]
+        self.url = f"{DOUYIN_HOME}user/self?showTab={tab}"
+        self.batches = BatchStream("aweme_list", "aweme_id", endpoint, headed=headed)
+        self.traffic = PageTraffic(page, {f"/aweme/v1/web/{endpoint}"}, self.batches.capture)
+
+    def detach(self) -> None:
+        self.traffic.detach()
+
+
+async def cmd_list(args: argparse.Namespace, browser: ProfileBrowser) -> dict[str, Any]:
+    ctx = browser.ctx
+    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+    current = browser.listing
+    if (
+        not current or args.refresh or current.command != args.command or current.page != page
+        or current.url != page.url or current.traffic.navigations != 1
+    ):
+        browser.forget()
+        browser.listing = current = AccountPage(page, args.command, headed=args.headed)
+        await page.goto(current.url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+    if args.download:
+        return await download_selection(args, ctx, current.batches, page)
+    pages = await current.batches.collect(page, args.page[1])
+    return parse_list(pages, args.page, full=args.full, my_posts=args.command == "posts", since=getattr(args, "since", None))
+
+
+async def cmd_read(args: argparse.Namespace, browser: ProfileBrowser) -> dict[str, Any]:
     url, post_id = resolve_target(args.target)
-    require_session()
     limit = None if args.comments is None else max(0, min(args.comments, MAX_COMMENTS))
-    post, comments, _ = await fetch_post(url, post_id, comments=limit, headless=not args.headed, proxy=args.proxy)
+    post, comments, _ = await fetch_post(url, post_id, comments=limit, ctx=browser.ctx)
     return {"post": post, **({"comments": comments} if comments is not None else {})}
 
 
-async def cmd_comments(args: argparse.Namespace) -> dict[str, Any]:
+async def cmd_comments(args: argparse.Namespace, browser: ProfileBrowser) -> dict[str, Any]:
     url, post_id = resolve_target(args.target)
-    require_session()
     limit = None if args.limit is None else max(1, min(args.limit, MAX_COMMENTS))
-    _, comments, _ = await fetch_post(url, post_id, comments=limit, selection=args.page, headless=not args.headed, proxy=args.proxy)
+    _, comments, _ = await fetch_post(url, post_id, comments=limit, selection=args.page, ctx=browser.ctx)
     return comments or parse_comments([], post_id or "", limit)
 
 
-async def cmd_download(args: argparse.Namespace) -> dict[str, Any]:
+async def cmd_download(args: argparse.Namespace, browser: ProfileBrowser) -> dict[str, Any]:
     url, post_id = resolve_target(args.target)
-    require_session()
 
     async def then(ctx: Any, post: dict[str, Any]) -> dict[str, Any]:
-        return await download_media(
-            post,
-            Path(args.out).expanduser(),
-            save_media=not args.no_media,
-            save_cover=args.cover,
-            save_music=args.music,
-            save_desc=args.desc,
-            proxy=args.proxy,
-            fallback=browser_fallback(ctx),
-        )
+        return await download_media(post, **download_arguments(args, ctx))
 
-    post, _, dl = await fetch_post(url, post_id, comments=0, headless=not args.headed, proxy=args.proxy, then=then)
+    post, _, dl = await fetch_post(url, post_id, comments=0, ctx=browser.ctx, then=then)
     return {"post_id": post["post_id"], "type": post["type"], "title": post["title"], "download": dl}
 
 
-COMMANDS: dict[str, Callable[[argparse.Namespace], Any]] = {
+COMMANDS: dict[str, Callable[..., Any]] = {
     "status": cmd_status,
     "login": cmd_login,
     **dict.fromkeys(ACCOUNT_TABS, cmd_list),
@@ -1631,6 +1971,22 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], Any]] = {
     "download": cmd_download,
     "session export": cmd_session_export,
 }
+
+
+def post_ids(raw: str) -> list[str]:
+    ids = raw.split(",")
+    if not all(POST_ID_RE.fullmatch(pid) and pid.isascii() for pid in ids):
+        raise argparse.ArgumentTypeError("Expected comma-separated Post IDs")
+    return list(dict.fromkeys(ids))
+
+
+def download_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("-o", "--out", default="./downloads", help="Output directory (default ./downloads).")
+    parser.add_argument("--no-media", action="store_true", help="Skip video, images and Article text.")
+    parser.add_argument("--cover", action="store_true", help="Also save the cover image.")
+    parser.add_argument("--music", action="store_true", help="Also save the audio track.")
+    parser.add_argument("--desc", action="store_true", help="Also save the description as a text file.")
+    parser.add_argument("--overwrite", action="store_true", help="Replace files only after each replacement is complete.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1647,6 +2003,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Check Chrome, the Profile, and whether it holds a Douyin session (imported from {SESSION_ENV} if set). Offline.",
     )
 
+    sub.add_parser("close", help="Release the idle Profile browser early (default 2 minutes). Keep the Session.")
     p_login = sub.add_parser("login", help="Open a window on the Profile for the user to sign in or pass verification.")
     p_login.add_argument(
         "--qr",
@@ -1671,6 +2028,10 @@ def build_parser() -> argparse.ArgumentParser:
                 metavar="YYYY-MM-DD",
                 help="Only Posts published from midnight in Asia/Shanghai on the selected pages.",
             )
+        listing.add_argument("--refresh", action="store_true", help="Discard the current list and fetch it again.")
+        download_options(listing)
+        listing.add_argument("--download", action="store_true", help="Download the selected public Posts using list Media.")
+        listing.add_argument("--only", type=post_ids, metavar="ID,ID", help="Restrict --download to these Post IDs.")
         listing.add_argument("--full", action="store_true", help="Include available Media and Article content from the list.")
 
     p_session = sub.add_parser("session", help="Carry the Profile's Session to another machine.")
@@ -1693,25 +2054,214 @@ def build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--page", type=page_range, default=(1, 1), metavar="N|A-B", help=PAGE_HELP)
     selection.add_argument("--limit", type=int, help=f"Count instead of the first native batch (max {MAX_COMMENTS}).")
 
-    p_dl = sub.add_parser("download", help="Download the Post's watermark-free video or gallery images.")
+    p_dl = sub.add_parser("download", help="Download a video, gallery or Article from its detail page.")
     p_dl.add_argument("target", help=target_help)
-    p_dl.add_argument("-o", "--out", default="./downloads", help="Output directory (default ./downloads).")
-    p_dl.add_argument("--no-media", action="store_true", help="Skip the video or images.")
-    p_dl.add_argument("--cover", action="store_true", help="Also save the cover image.")
-    p_dl.add_argument("--music", action="store_true", help="Also save the audio track.")
-    p_dl.add_argument("--desc", action="store_true", help="Also save the description as a text file.")
+    download_options(p_dl)
     return parser
 
 
-def main() -> None:
-    args = build_parser().parse_args()
+# The CLI holds the command lock through the reply. Only an idle owner accepts a new command.
+# A private local socket (Windows named pipe) carries JSON bytes, never pickle or a Chrome port.
+OWNER = PROFILE_DIR.parent / "browser.json"
+IDLE_SECONDS = 120
+
+
+@contextlib.contextmanager
+def command_lock() -> Generator[None]:
+    OWNER.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (OWNER.parent / "command.lock").open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise _profile_busy() from exc
+        yield
+
+
+def error_payload(err: CliError) -> dict:
+    result: dict = {"error": {"code": err.code, "message": err.message, "hint": err.hint}}
+    if err.data is not None:
+        result["data"] = err.data
+    return result
+
+
+async def run_connected(conn: Any, browser: ProfileBrowser, args: argparse.Namespace) -> dict:
+    task = asyncio.create_task(browser.run(args))
+    try:
+        while not task.done():
+            await asyncio.wait([task], timeout=0.2)
+            if conn.poll():  # the client sends a single request, so readability here signals disconnect
+                raise EOFError("CLI disconnected")
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def serve(listener: Any) -> None:
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def accept() -> None:
+        while True:
+            try:
+                connection = listener.accept()
+            except multiprocessing.AuthenticationError:
+                continue
+            except OSError:
+                return
+            loop.call_soon_threadsafe(queue.put_nowait, connection)
+
+    threading.Thread(target=accept, daemon=True).start()
+    browser = ProfileBrowser()
+    deadline = loop.time() + IDLE_SECONDS
+    try:
+        while loop.time() < deadline:
+            try:
+                conn = await asyncio.wait_for(queue.get(), timeout=min(1, deadline - loop.time()))
+            except TimeoutError:
+                if browser.ctx and not browser.ctx.pages:
+                    return
+                continue
+            with conn:
+                try:
+                    if not conn.poll(5):
+                        continue
+                    args = argparse.Namespace(**json.loads(conn.recv_bytes()))
+                    if args.command == "close":
+                        await browser.close()
+                        conn.send_bytes(b'{"data":{"closed":true}}')
+                        return
+                    try:
+                        result = {"data": await run_connected(conn, browser, args)}
+                    except EOFError:
+                        return
+                    except CliError as err:
+                        result = error_payload(err)
+                    except Exception as exc:  # noqa: BLE001 - report a failed command, never replay it
+                        await browser.close()
+                        result = error_payload(fetch_failure(exc))
+                    conn.send_bytes(json.dumps(result).encode())
+                except (EOFError, OSError):
+                    return
+            if not browser.ctx:
+                return
+            deadline = browser.challenge_until or loop.time() + IDLE_SECONDS
+    finally:
+        await browser.close()
+
+
+def start_owner() -> None:
+    from multiprocessing.connection import Listener
+
+    key = os.urandom(32)
+    with contextlib.ExitStack() as stack:
+        if sys.platform == "win32":
+            address = rf"\\.\pipe\douyin-{key.hex()[:16]}"
+        else:
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="douyin-", dir="/tmp"))
+            address = f"{directory}/socket"
+        listener = stack.enter_context(Listener(address, authkey=key))
+        with tempfile.NamedTemporaryFile(dir=OWNER.parent, delete_on_close=False) as f:
+            f.write(json.dumps([address, key.hex()]).encode())
+            f.close()
+            Path(f.name).replace(OWNER)
+        try:
+            asyncio.run(serve(listener))
+        finally:
+            if OWNER.exists() and json.loads(OWNER.read_bytes())[0] == address:
+                OWNER.unlink(missing_ok=True)
+
+
+def connect_owner() -> Any:
+    from multiprocessing.connection import Client
+
+    try:
+        address, key = json.loads(OWNER.read_bytes())
+        return Client(address, authkey=bytes.fromhex(key))
+    except (FileNotFoundError, ConnectionRefusedError):
+        return None
+
+
+def request_owner(args: argparse.Namespace) -> dict:
+    conn = connect_owner()
+    if not conn:
+        if args.command == "close":
+            return {"closed": False}
+        child = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--browser-owner"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        deadline = time.monotonic() + 10
+        while not conn:
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise CliError("FETCH_FAILED", "Could not start the Profile browser process.", "Check the installation.")
+            time.sleep(0.03)
+            conn = connect_owner()
+    with conn:
+        conn.send_bytes(json.dumps(vars(args)).encode())
+        result = json.loads(conn.recv_bytes())
+    if "error" in result:
+        err = CliError(**result["error"])
+        err.data = result.get("data")
+        raise err
+    return result["data"]
+
+
+async def run_once(args: argparse.Namespace) -> dict:
+    browser = ProfileBrowser()
+    try:
+        return await browser.run(args)
+    finally:
+        await browser.close()
+
+
+def execute(cmd: str, args: argparse.Namespace, persistent: bool) -> dict:
+    if cmd == "status" and (session_state()["signed_in"] or not os.environ.get(SESSION_ENV)):
+        return cmd_status(args)
+    with command_lock():
+        if cmd == "close":
+            return request_owner(args)
+        needs_import = bool(os.environ.get(SESSION_ENV)) and not session_state()["signed_in"]
+        if cmd in ("login", "session export") or needs_import:
+            request_owner(argparse.Namespace(command="close"))
+        if cmd != "login":
+            import_env_session()
+        if cmd == "status":
+            return cmd_status(args)
+        if cmd in ("login", "session export"):
+            return asyncio.run(COMMANDS[cmd](args))
+        if hasattr(args, "target"):
+            resolve_target(args.target)
+        require_session()
+        if hasattr(args, "out"):
+            args.out = str(Path(args.out).expanduser().resolve())
+        return request_owner(args) if persistent else asyncio.run(run_once(args))
+
+
+def fetch_failure(exc: Exception) -> CliError:
+    return CliError(
+        "FETCH_FAILED", f"{type(exc).__name__}: {exc}"[:300],
+        "Retry once; if it repeats, see references/troubleshooting.md.",
+    )
+
+
+def main(*, persistent: bool = True) -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    if getattr(args, "only", None) and not args.download:
+        parser.error("--only requires --download")
     cmd = " ".join(filter(None, (args.command, getattr(args, "action", None))))
     try:
-        if cmd != "login":  # `login` makes a new Session; the variable would only stand in its way
-            import_env_session()
-        result = COMMANDS[cmd](args)
-        if asyncio.iscoroutine(result):
-            result = asyncio.run(result)
+        result = execute(cmd, args, persistent)
     except CliError as err:
         emit_error(cmd, err)
     except KeyboardInterrupt:
@@ -1725,16 +2275,12 @@ def main() -> None:
             CliError("DEPENDENCY_ERROR", f"Missing dependency: {exc}", "Run through `uv run`. See references/install.md."),
         )
     except Exception as exc:  # noqa: BLE001 - every failure still answers in JSON
-        emit_error(
-            cmd,
-            CliError(
-                "FETCH_FAILED",
-                f"{type(exc).__name__}: {exc}"[:300],
-                "Retry once; if it repeats, see references/troubleshooting.md.",
-            ),
-        )
+        emit_error(cmd, fetch_failure(exc))
     emit_json({"ok": True, "command": cmd, "data": result})
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--browser-owner"]:
+        start_owner()
+    else:
+        main()

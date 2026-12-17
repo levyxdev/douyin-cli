@@ -27,7 +27,41 @@ Only `posts` accepts `--since YYYY-MM-DD`. It filters the selected pages by publ
 - `data.returned` counts the entries in `data.posts`. `has_more` reflects Douyin's pagination signal and later batches already received, even if filters remove every match.
 - Each summary has `post_id`, `url`, `type`, `title`, `desc`, `author`, `stats`, `create_time`, `duration_ms` and `hashtags`. Only `posts` includes `stats.play_count`. A verified zero stays zero. Unknown counts are `null`.
 - `--full` adds the fields from `read` below, including available Media and Article text. A partial or unknown entry keeps useful fields, with `null` for missing data, `aweme_type` for the source type and an item-level `error`. Check `data.skipped` for reasons such as private, deleted or unavailable Posts.
-- Listing never opens detail pages or downloads files. If a task needs more information, choose the relevant Post ID and run a separate `read` or `download`.
+- Listing alone never opens detail pages or downloads files. If a task needs more information, choose the relevant Post ID and run a separate `read` or `download`.
+
+## Download Selection
+
+```bash
+uv run <skill-dir>/scripts/douyin.py likes --page 1-3
+uv run <skill-dir>/scripts/douyin.py likes --page 1-3 --download --only 7000000000000000001,7000000000000000003 -o ./research
+uv run <skill-dir>/scripts/douyin.py favorites --page 2 --download
+uv run <skill-dir>/scripts/douyin.py recommendations --download --no-media --desc
+uv run <skill-dir>/scripts/douyin.py posts --since 2026-12-01 --page 1-3 --download --cover
+```
+
+Add `--download` to any account list to save public Posts from the selected pages using the Media supplied by that list. `--full` is optional. Use `--only` with comma-separated Post IDs from the list when the user wants specific Posts. Keep the same page range and date filter. If the order changes, the CLI still matches by ID and reports missing IDs. It never extends the range or opens extra detail pages.
+
+Check the batch JSON even when `ok` is true.
+
+- `data.summary` counts Posts by status and files by `new` and `reused`. Check `data.missing_ids` for requested IDs absent from these pages.
+- `data.results` follows source order. Each result includes the available `post_id` and `aweme_type`. A `skipped` entry has a `reason`. For attempted Posts inspect `download.files` (new), `download.reused` (verified) and `download.failed` (with reasons).
+- `complete` means every requested file is present. `partial` means some are present and others failed. `failed` means no requested file could be saved or verified. A missing Article body counts as a failure even when a requested cover was saved.
+- On `NOT_SIGNED_IN` or `VERIFICATION_REQUIRED`, the command stops with `ok: false`. Report the results already in `data` before following the [login guide](login.md). Unseen pages may still contain missing IDs.
+
+Both download commands resolve `-o/--out` (default `./downloads`) from the current invocation's working directory. Each directory has a shared `.douyin-downloads.json` record of successful files. A repeat checks size and SHA-256 for each requested file and fills gaps. Picture numbers refer to original positions, even when an earlier picture couldn't be saved. An explicit `download <target>` can fill a gap using fresh Media from a detail read.
+
+Modified and unrecognized files are protected. Use `--overwrite` to request complete replacements. If the record is damaged, preserve the directory and restore the record from a backup or use a new destination.
+
+## Browser lifetime
+
+```bash
+uv run <skill-dir>/scripts/douyin.py likes --refresh
+uv run <skill-dir>/scripts/douyin.py close
+```
+
+Account lists, `read`, `comments` and downloads share the Profile browser. Subsequent requests for the current list can use prefetched Native Batches. Switching lists or opening a Post clears that page's data. Use `--refresh` on a list for a fresh view. A change of proxy, visibility or Session starts a fresh browser.
+
+The browser closes two minutes after the last command finishes. `close` releases an idle browser sooner and retains the Session. Login can also take over an idle Profile. Wait for active commands, including file transfers, to finish before starting another one. If a command is interrupted, inspect the results before running a new command. The CLI never replays it automatically.
 
 ## `read`: metadata + comments
 
@@ -73,7 +107,7 @@ uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --cover 
 uv run <skill-dir>/scripts/douyin.py download "<target>" -o ./downloads --no-media --music   # audio only
 ```
 
-Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images or an article's pictures, `<post_id>_article.md` for an article's text, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. For an article, the default download is its text and pictures (`--no-media` skips them); its background music comes only with `--music`. `data.download` holds `files` (`kind`: `video`, `image`, `article`, `cover`, `music` or `desc`; `path`; `bytes`) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
+Files are named `<post_id>.mp4`, `<post_id>_01.webp` … for gallery images or an article's pictures, `<post_id>_article.md` for an article's text, `<post_id>_cover.jpg`, `<post_id>_music.m4a`, and `<post_id>_desc.txt`; extensions follow what the CDN actually served. For an article, the default download is its text and pictures (`--no-media` skips them); its background music comes only with `--music`. `data.download` holds `files` (`kind`: `video`, `image`, `article`, `cover`, `music` or `desc`; `path`; `bytes`) plus `reused` (same fields) and `failed` (`kind`, `name`, `error`). When the CDN refuses a link, the file is fetched again through the Profile's browser session before it counts as failed.
 
 ## Spoken content (transcript)
 

@@ -30,7 +30,7 @@ Douyin chooses each batch size. Look at `skipped` for excluded Posts and at each
 The author may have restricted comments, or the session is flagged. Check `status`; if signed in, open the post with `--headed` to see what the page shows.
 
 ### `read` is slow
-Each command starts Chrome and loads the post page (about 10–15 s). Comments add about 3 s per 10. Use `--comments 0` when only metadata is needed.
+The first command starts Chrome. Each `read` still opens the Post page, even with a warm browser. Comments add about 3 s per 10. Use `--comments 0` when only metadata is needed.
 
 ### Old `conf.yaml` / `DOUYIN_COOKIE`
 Versions before the Profile stored a cookie in `~/.config/douyin-cli/conf.yaml` or read `DOUYIN_COOKIE`. Neither is used any more; the file can be deleted once the user confirms.

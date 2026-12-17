@@ -259,3 +259,12 @@ def test_session_export_without_a_session_asks_for_login(home: Path) -> None:
 
     assert out["error"]["code"] == "NOT_SIGNED_IN"
     assert not (home / "session.txt").exists()
+
+
+@pytest.mark.parametrize("selection", ["", "bad", "7000000000000000001,", ",7000000000000000001"])
+def test_invalid_download_selection_cannot_expand_to_all_posts(home, selection):
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "likes", "--download", "--only", selection],
+        env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)}, capture_output=True, text=True,
+    )
+    assert proc.returncode == 2 and "Post ID" in proc.stderr

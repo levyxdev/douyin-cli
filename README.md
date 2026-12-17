@@ -70,7 +70,19 @@ uv run "$DOUYIN" recommendations --page 1-2 --full
 uv run "$DOUYIN" posts --since 2026-12-01
 ```
 
-Each command reads the first batch by default. Douyin chooses the batch size. Use `--full` for available Media and Article content, and `--since` on `posts` to filter the selected pages by publication date in Beijing. Listing never opens individual Posts or starts downloads. See the [usage guide](skills/douyin-cli/references/usage.md).
+Each command reads the first batch by default. Douyin chooses the batch size. Use `--full` for available Media and Article content, and `--since` on `posts` to filter the selected pages by publication date in Beijing. Listing alone never opens individual Posts or starts downloads.
+
+### 4. Download a selection
+
+```bash
+uv run "$DOUYIN" likes --page 1-3 --download --only 7000000000000000001,7000000000000000003 -o ./research
+uv run "$DOUYIN" favorites --page 2 --download
+uv run "$DOUYIN" close
+```
+
+Use IDs from your list. The CLI saves only matches on the selected pages. Repeat the command to verify saved files and fill gaps. Each output directory has its own `.douyin-downloads.json` record.
+
+Consecutive commands can reuse Chrome and prefetched list pages. Use `--refresh` on a list to fetch current results. Chrome closes after two idle minutes or on `close`, keeping you signed in. See the [usage guide](skills/douyin-cli/references/usage.md).
 
 ## Development
 

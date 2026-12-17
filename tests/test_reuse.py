@@ -1,0 +1,179 @@
+"""Independent CLI invocations against an offline, dedicated Profile."""
+
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from test_cli import write_profile_cookies
+
+from conftest import SCRIPT
+
+
+@pytest.fixture
+def cli(tmp_path):
+    write_profile_cookies(tmp_path, name="sessionid", expires=datetime.now(UTC) + timedelta(days=1))
+    env = dict(
+        os.environ, DISPLAY=":42", HOME=str(tmp_path), USERPROFILE=str(tmp_path), PYTHONPATH=str(Path(__file__).parent / "browser_double")
+    )
+
+    def run(*args, cwd=tmp_path, extra=None):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), *args], cwd=cwd, env={**env, **(extra or {})}, capture_output=True, text=True, timeout=10
+        )
+        assert proc.stdout, proc.stderr
+        data = json.loads(proc.stdout)
+        assert proc.returncode == int(not data["ok"])
+        return data
+
+    run.env = env
+    yield run
+    run("close")
+
+
+def test_same_browser_across_commands_and_directories(cli, tmp_path):
+    assert cli("likes")["ok"]
+    other = tmp_path / "other"
+    other.mkdir()
+    out = cli("likes", "--page", "2", "--download", "--no-media", "--desc", cwd=other)
+    assert out["ok"], out
+    assert (other / "downloads/7000000000000000002_desc.txt").read_text() == "2"
+    assert len((tmp_path / "events").read_text().splitlines()) == 2
+    for command in ("recommendations", "favorites", "posts"):
+        assert cli(command)["ok"]
+    assert cli("posts", "--refresh")["ok"]
+    assert cli("close")["ok"]
+    lines = (tmp_path / "events").read_text().splitlines()
+    assert lines[1:] == ["like", "recommend", "favorite_collection", "post", "post", "close"]
+
+
+def wait_for(predicate):
+    import time
+
+    deadline = time.monotonic() + 4
+    while not predicate():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("headed", [False, True])
+def test_verification_returns_without_replaying_and_releases_browser(cli, tmp_path, headed):
+    events = tmp_path / "events"
+    (tmp_path / "challenge").touch()
+    out = cli(*(["--headed"] if headed else []), "likes")
+    assert out["error"]["code"] == "VERIFICATION_REQUIRED"
+    if headed:
+        assert "15 minutes" in out["error"]["hint"]
+        (tmp_path / "clock").write_text("850")
+        assert "close" not in events.read_text()
+        (tmp_path / "clock").write_text("901")
+    else:
+        assert "login" in out["error"]["hint"]
+    wait_for(lambda: "close" in events.read_text())
+    assert events.read_text().count("like") == 1
+
+
+def test_owner_crash_does_not_replay(cli, tmp_path):
+    crash = tmp_path / "crash"
+    crash.touch()
+    assert cli("likes")["error"]["code"] == "FETCH_FAILED"
+    crash.unlink()
+    assert cli("favorites")["ok"]
+    assert (tmp_path / "events").read_text().count("like") == 1
+
+
+def test_fresh_context_on_session_proxy_visibility_and_manual_exit(cli, tmp_path):
+    assert cli("likes")["ok"]
+    (tmp_path / "changed").touch()
+    assert cli("likes")["ok"]
+    assert cli("--proxy", "http://localhost:1234", "likes")["ok"]
+    assert cli("--headed", "likes")["ok"]
+    (tmp_path / "manual").touch()
+    assert cli("--headed", "likes")["ok"]
+    assert cli("status")["data"]["signed_in"]
+    assert cli("session", "export", "--out", "session.txt")["ok"]
+    assert (tmp_path / "session.txt").is_file()
+    events = (tmp_path / "events").read_text()
+    assert events.count("close") == events.count("launch") == 6
+    assert events.count("like") == 5
+
+
+def test_exclusive_until_command_completion_then_two_idle_minutes(cli, tmp_path, cdn):
+    from concurrent.futures import ThreadPoolExecutor
+
+    events = tmp_path / "events"
+    stall = tmp_path / "stall"
+    stall.write_text(cdn + "/gone")
+    clock = tmp_path / "clock"
+    with ThreadPoolExecutor() as pool:
+        active = pool.submit(cli, "likes", "--download")
+        wait_for(lambda: events.exists() and "transfer" in events.read_text())
+        try:
+            clock.write_text("180")
+            for command in (["close"], ["favorites"], ["login", "--qr"]):
+                assert cli(*command)["error"]["code"] == "PROFILE_BUSY"
+        finally:
+            stall.unlink()
+        assert active.result()["ok"]
+    clock.write_text("290")
+    assert cli("status")["ok"]
+    assert "close" not in events.read_text()
+    clock.write_text("301")
+    wait_for(lambda: "close" in events.read_text())
+    assert cli("close")["data"]["closed"] is False
+
+
+def test_refresh_discards_late_response_from_previous_navigation(cli, tmp_path):
+    assert cli("likes")["ok"]
+    (tmp_path / "late").touch()
+    assert cli("likes", "--refresh")["data"]["posts"][0]["post_id"] == "7000000000000000001"
+
+
+def test_detail_commands_keep_browser_and_login_takes_it_over(cli, tmp_path):
+    pid = "7000000000000000001"
+    assert cli("likes")["ok"]
+    assert cli("read", pid)["data"]["post"]["post_id"] == pid
+    assert cli("comments", pid)["data"]["returned"] == 0
+    assert cli("download", pid, "--no-media", "--desc")["ok"]
+    assert cli("login", "--qr")["ok"]
+    events = (tmp_path / "events").read_text().splitlines()
+    assert events[1:6] == ["like", "detail", "detail", "detail", "close"]
+    assert events[-2:] == ["login", "close"]
+    assert cli("close", extra={"DOUYIN_CLI_SESSION": "invalid"})["ok"]
+
+
+def test_interrupt_cancels_file_transfer_and_never_publishes_partial_file(cli, tmp_path, cdn):
+    stall = tmp_path / "stall"
+    stall.write_text(cdn + "/gone")
+    events = tmp_path / "events"
+    with subprocess.Popen([sys.executable, str(SCRIPT), "likes", "--download"], cwd=tmp_path, env=cli.env) as proc:
+        try:
+            wait_for(lambda: events.exists() and "transfer" in events.read_text())
+        finally:
+            proc.terminate()
+    try:
+        wait_for(lambda: "close" in events.read_text())
+        assert not list((tmp_path / "downloads").iterdir())
+    finally:
+        stall.unlink()
+
+
+def test_close_skips_import_and_idle_browser_yields_to_first_import(cli, tmp_path):
+    from test_cli import cookie, exported
+
+    env = {"DOUYIN_CLI_SESSION": exported([cookie("sessionid", "other")])}
+    db = tmp_path / ".config/douyin-cli/browser-profile/Default/Cookies"
+    backup = db.with_suffix(".bak")
+    db.rename(backup)
+    assert cli("close", extra=env)["ok"]
+    assert not (tmp_path / "events").exists()
+    backup.rename(db)
+    assert cli("likes")["ok"]
+    db.rename(backup)
+    assert cli("status", extra=env)["data"]["session_source"] == "env"
+    events = (tmp_path / "events").read_text().splitlines()
+    assert events[1:3] == ["like", "close"]
+    assert events[-2:] == ["import", "close"]

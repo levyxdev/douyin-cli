@@ -31,6 +31,9 @@ uv run <skill-dir>/scripts/douyin.py favorites --page 2
 uv run <skill-dir>/scripts/douyin.py recommendations --page 1-2 --full
 uv run <skill-dir>/scripts/douyin.py posts --since 2026-12-01
 
+# Save only selected Posts, using IDs from the requested pages
+uv run <skill-dir>/scripts/douyin.py likes --page 1-3 --download --only 7000000000000000001,7000000000000000003 -o ./research
+
 # More comments by page or count
 uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --page 2-3
 uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --limit 100
@@ -41,7 +44,9 @@ uv run <skill-dir>/scripts/douyin.py download "<douyin-url-or-share-text>" -o ./
 
 `recommendations` reads Posts the user recommended to others (喜欢 → 推荐). Lists and comments default to the first native batch. Check each list item's `error` and the list's `skipped` entries. Use a separate `read` or `download` only when the task needs it.
 
-Run commands one at a time. Each command needs exclusive use of the Profile. A download can partly succeed: report every entry in `data.download.failed` alongside the saved `files`.
+Run commands one at a time. The Profile browser closes after two idle minutes. Use `close` to release it sooner and `--refresh` on a list to discard prefetched results. Only use `--download` for a requested Download Selection. If specific IDs are missing, report them and keep the selection unchanged. Use `--overwrite` only when the user wants existing files replaced.
+
+Report new `files`, verified `reused` files and each failure from `data.download` for a single Post. For a batch, check `data.summary`, `data.results` and `data.missing_ids`. Report partial results even on a sign-in or Verification error.
 
 ## Reference Routing
 

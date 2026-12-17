@@ -28,19 +28,26 @@ def response(path, body, status=200):
 class Replay:
     def __init__(self):
         self.pages = [self]
+        self.main_frame = self
         self.visited = []
         self.events = {}
         self.initial = []
         self.scrolls = []
         self.mouse = SimpleNamespace(move=AsyncMock(), wheel=self.wheel)
         self.close = AsyncMock()
+        self.cookies = AsyncMock(return_value=[{"name": "sessionid", "value": "test"}])
         self.title = AsyncMock(return_value="抖音")
 
     def on(self, name, callback):
         self.events[name] = callback
 
+    def remove_listener(self, name, callback):
+        assert self.events.pop(name) == callback
+
     async def deliver(self, responses):
         for r in responses:
+            r.request = SimpleNamespace(frame=self, url=r.url)
+            self.events["request"](r.request)
             result = self.events["response"](r)
             if inspect.isawaitable(result):
                 await result
@@ -48,6 +55,7 @@ class Replay:
     async def goto(self, url, **kwargs):
         self.url = url
         self.visited.append(url)
+        self.events["framenavigated"](self)
         await self.deliver(self.initial)
 
     async def wheel(self, x, y):
@@ -64,7 +72,7 @@ def replay_cli(monkeypatch, tmp_path, capsys):
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["douyin.py", *args])
         with pytest.raises(SystemExit):
-            douyin.main()
+            douyin.main(persistent=False)
         return json.loads(capsys.readouterr().out)
 
     return browser, run
@@ -324,3 +332,111 @@ def test_explicit_comment_counts_ignore_empty_entries_and_fail_on_a_broken_next_
     assert run("comments", PID, "--limit", "6")["data"]["returned"] == 6
     browser.scrolls = [[response(f"comment/list/?aweme_id={PID}", {}, status=502)]]
     assert run("comments", PID, "--page", "2")["error"]["code"] == "FETCH_FAILED"
+
+
+@pytest.mark.parametrize(("command", "endpoint"), [
+    ("likes", "aweme/favorite/"), ("posts", "aweme/post/"),
+    ("recommendations", "familiar/recommend/feed/"), ("favorites", "aweme/listcollection/"),
+])
+def test_list_download_keeps_first_occurrence_page_and_id_selection(cli, tmp_path, command, endpoint):
+    browser, run = cli
+    def row(n, date=1796054400):
+        return {"aweme_id": str(int(PID) + n), "aweme_type": 0, "desc": str(n), "create_time": date}
+
+    def batch(*rows, more=True):
+        return response(endpoint, {"aweme_list": list(rows), "has_more": more})
+
+    browser.initial = [batch(row(0)), batch(row(3, 1700000000), row(2), row(0), row(1), row(4)), batch(row(5), more=False)]
+    ids = [str(int(PID) + i) for i in [0, 1, 2, 3, 5]]
+    args = ["--since", "2026-12-01"] if command == "posts" else []
+    out = run(command, "--page", "2", "--only", ",".join(ids), "--download", "--no-media", "--desc", "-o", str(tmp_path), *args)
+    assert out["ok"], out
+    data = out["data"]
+    assert data["missing_ids"] == [PID, ids[-1]]
+    assert [post["post_id"] for post in data["results"]] == [ids[3], ids[2], ids[1]]
+    assert data["summary"]["complete"] == (2 if args else 3)
+    assert sorted(f.read_text() for f in tmp_path.glob("*.txt")) == (["1", "2"] if args else ["1", "2", "3"])
+    assert len(browser.visited) == 1
+
+
+def test_mixed_download_keeps_image_numbers_and_single_download_fills_gaps(cli, tmp_path, cdn):
+    browser, run = cli
+    def row(n, kind, **fields):
+        return {"aweme_id": str(int(PID) + n), "aweme_type": kind, **fields}
+
+    def addr(name):
+        return {"url_list": [cdn + "/" + name]}
+
+    gallery = row(1, 68, images=[addr("photo"), None, addr("photo")])
+    article = fixture("detail_article.json")["aweme_detail"]
+    browser.initial = [favorite(
+        row(0, 0, video={"play_addr": addr("clip")}), gallery, article, row(2, 163), row(4, 991, duration=1),
+        row(5, 0, status={"private_status": 1}), row(6, 0, video={"play_addr": addr("gone")}),
+        row(7, 0, video={"play_addr": addr("truncated")}), row(8, 101), row(9, 0), more=False,
+    )]
+    out = run("favorites", "--download", "-o", str(tmp_path))
+    assert out["ok"], out
+    results = out["data"]["results"]
+    assert [r["status"] for r in results] == [
+        "complete", "partial", "complete", "failed", "skipped", "skipped", "failed", "failed", "skipped", "failed",
+    ]
+    assert "text" in results[3]["download"]["failed"][0]["error"]
+    assert results[4]["reason"] == "UNSUPPORTED_POST"
+    assert results[5]["reason"] == "private"
+    assert (tmp_path / "7000000000000000002_03.webp").exists()
+    assert len(browser.visited) == 1
+
+    gid = gallery["aweme_id"]
+    gallery["images"][1] = addr("photo")
+    browser.initial = [response(f"aweme/detail/?aweme_id={gid}", {"aweme_detail": gallery})]
+    dl = run("download", gid, "-o", str(tmp_path))["data"]["download"]
+    assert len(dl["reused"]) == 2 and len(dl["files"]) == 1
+    assert dl["files"][0]["path"].endswith("_02.webp")
+    assert browser.visited[-1].endswith("/video/" + gid)
+
+
+def test_resume_twenty_videos_with_three_simultaneous_transfers(cli, cdn, server, tmp_path):
+    browser, run = cli
+    rows = [{"aweme_id": str(int(PID) + i), "aweme_type": 0, "video": {"play_addr": {"url_list": [cdn + "/slow"]}}}
+            for i in range(20)]
+    browser.initial = [favorite(*rows[:15], more=False)]
+    assert run("favorites", "--download", "-o", str(tmp_path))["data"]["summary"]["complete"] == 15
+    browser.initial = [favorite(*reversed(rows), more=False)]
+    data = run("favorites", "--download", "-o", str(tmp_path))["data"]
+    assert data["summary"] == {"complete": 20, "partial": 0, "failed": 0, "skipped": 0, "new": 5, "reused": 15}
+    assert server.peak == 3
+
+
+@pytest.mark.parametrize(("status", "code"), [(401, "NOT_SIGNED_IN"), (200, "VERIFICATION_REQUIRED")])
+def test_challenge_on_next_page_keeps_only_completed_downloads(cli, tmp_path, status, code):
+    browser, run = cli
+    browser.initial = [favorite(fixture("detail_article.json")["aweme_detail"])]
+    browser.scrolls = [[response("aweme/listcollection/", {"status_msg": "验证"}, status)]]
+    out = run("favorites", "--page", "1-2", "--download", "-o", str(tmp_path))
+    assert out["error"]["code"] == code
+    assert out["data"]["summary"]["complete"] == 1
+    assert len(list(tmp_path.glob("*.md"))) == 1
+
+
+def test_timeout_names_missing_list_response_and_batch(cli):
+    browser, run = cli
+    broken = favorite(cursor=20, more=False)
+    broken.json.side_effect = TimeoutError()
+    browser.initial = [favorite(fixture("detail_video.json")["aweme_detail"]), broken]
+    out = run("favorites", "--page", "2")
+    assert out["error"]["code"] == "FETCH_FAILED"
+    assert "aweme/listcollection" in out["error"]["message"] and "batch 2" in out["error"]["message"]
+    assert not browser.events
+
+
+def test_verification_during_transfer_reports_only_finished_files(cli, tmp_path, cdn):
+    browser, run = cli
+    gallery = {"aweme_id": PID, "aweme_type": 68, "images": [{"url_list": [cdn + "/photo"]}] * 4}
+    browser.initial = [favorite(gallery, fixture("detail_article.json")["aweme_detail"], more=False)]
+    browser.title.side_effect = lambda: "验证码" if list(tmp_path.glob("*.webp")) else "抖音"
+    out = run("favorites", "--download", "-o", str(tmp_path))
+    assert out["error"]["code"] == "VERIFICATION_REQUIRED"
+    (result,) = out["data"]["results"]
+    assert result["status"] == "partial"
+    assert len(result["download"]["files"]) == 3
+    assert not list(tmp_path.glob("*.md"))

@@ -3,44 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import threading
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-
-import pytest
 
 from conftest import load_douyin
 
 douyin = load_douyin()
-
-# path -> (status, content type, body, declared Content-Length or None for the real length)
-ROUTES: dict[str, tuple[int, str, bytes, int | None]] = {
-    "/gone": (404, "text/plain", b"not found", None),
-    "/truncated": (200, "video/mp4", b"only part of a video", 100_000),
-    "/photo": (200, "image/webp", b"RIFF....WEBP", None),
-}
-
-
-class _Handler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802
-        status, ctype, body, declared = ROUTES[self.path]
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(declared if declared is not None else len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args: object) -> None:
-        pass
-
-
-@pytest.fixture(scope="module")
-def cdn() -> Iterator[str]:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}"
-    server.shutdown()
 
 
 def make_post(*, video_urls: list[str] | None = None, images: list[str] | None = None, article: str | None = None) -> dict:
@@ -113,3 +80,41 @@ def test_an_article_without_pictures_is_not_a_failed_video(tmp_path: Path) -> No
 
     assert [f["kind"] for f in result["files"]] == ["article"]
     assert result["failed"] == []
+
+
+def test_reuse_verified_files_and_protect_changed_or_unrecognized_files(cdn, tmp_path):
+    post = make_post(images=[f"{cdn}/photo"] * 3)
+    files = download(post, tmp_path)["files"]
+    first, second, third = [Path(f["path"]) for f in files]
+    record = (tmp_path / ".douyin-downloads.json").read_text()
+    assert cdn not in record and "sha256" in record and '"position": 3' in record
+    second.write_bytes(b"edited photo")
+    third.unlink()
+    result = download(post, tmp_path)
+    assert [f["path"] for f in result["reused"]] == [str(first)]
+    assert [f["path"] for f in result["files"]] == [str(third)]
+    assert "modified" in result["failed"][0]["error"]
+    assert second.read_bytes() == b"edited photo"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / first.name).write_text("untracked")
+    assert len(download(post, other)["files"]) == 2
+    assert (other / first.name).read_text() == "untracked"
+
+
+def test_overwrite_waits_for_complete_transfer_and_refuses_damaged_record(cdn, tmp_path):
+    post = make_post(images=[f"{cdn}/gone", f"{cdn}/photo"])
+    post["media"]["images"][0]["urls"].append(f"{cdn}/photo")
+    first = Path(download(post, tmp_path)["files"][0]["path"])
+    first.write_bytes(b"my photo")
+    failed = download(make_post(images=[f"{cdn}/truncated"]), tmp_path, overwrite=True)
+    assert failed["failed"] and first.read_bytes() == b"my photo"
+    assert len(download(post, tmp_path, overwrite=True)["files"]) == 2
+    assert first.read_bytes() == b"RIFF....WEBP"
+
+    record = tmp_path / ".douyin-downloads.json"
+    for bad in ["{", "[]", '{"7000000000000000001_01":{"filename":"../other"}}']:
+        record.write_text(bad)
+        result = download(post, tmp_path)
+        assert "damaged" in result["failed"][0]["error"]
+        assert record.read_text() == bad and not result["files"]

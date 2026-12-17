@@ -117,3 +117,36 @@ def test_login_by_qr_code_with_no_screen_and_no_xvfb_says_how_to_install_it(home
 
     assert out["ok"] is False
     assert out["error"]["code"] == "XVFB_MISSING"
+
+
+@pytest.mark.parametrize("command", ["likes", "favorites", "recommendations", "posts"])
+def test_account_lists_require_a_session(home: Path, command: str) -> None:
+    out = run_cli(home, command, "--page", "2-3", "--full")
+
+    assert out["command"] == command
+    assert out["error"]["code"] == "NOT_SIGNED_IN"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["likes", "--page", "0"],
+        ["posts", "--page", "3-2"],
+        ["favorites", "--page", "-2"],
+        ["likes", "--limit", "5"],
+        ["recommendations", "--since", "2026-12-01"],
+        ["posts", "--since", "2026-02-29"],
+        ["posts", "--since", "20261201"],
+        ["comments", "7000000000000000001", "--page", "2", "--limit", "10"],
+    ],
+)
+def test_invalid_page_and_count_options_are_rejected(home: Path, args: list[str]) -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        cwd=home,
+        env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)},
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 2
+    assert "usage:" in proc.stderr

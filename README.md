@@ -7,9 +7,10 @@ Designed for AI coding agents (**Claude Code**, **Codex**, **Antigravity**, and 
 ## Features
 
 - **Read posts**: caption, hashtags, author, stats, collection, and watermark-free media URLs for videos and image galleries, and the full text of articles (抖音文章).
-- **Fetch comments**: up to 200 top-level comments with author, likes, reply count, timestamp, and IP region label.
+- **Browse your account** with `likes`, `favorites`, `recommendations` (Posts you recommended to others) and `posts`.
+- **Fetch comments** by native page or by count (up to 200) with author, likes, reply count, timestamp, and IP region label.
 - **Download watermark-free media**: the sharpest H.264 video, gallery images, article text as markdown, cover, audio track, and caption text.
-- **Agent-friendly JSON contract**: every command prints `ok` + `data`, or `error.code` + `hint`.
+- **Agent-friendly JSON contract**: each valid invocation prints `ok` + `data`, or `error.code` + `hint`.
 - **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read. On a server or cloud agent with no screen, `login --qr` relays Douyin's QR codes for you to scan with the Douyin app.
 - **Zero-install execution**: PEP 723 inline metadata with `uv run`.
 - **Strictly read-only**: no liking, commenting, following, posting, or messaging.
@@ -49,22 +50,34 @@ uv run "$DOUYIN" status
 ### 2. Read a post
 
 ```bash
-# Metadata + first 20 comments
+# Metadata + the first batch of comments
 uv run "$DOUYIN" read "https://v.douyin.com/xxxx/"
 
-# Up to 200 comments
+# Select native pages or request a count (up to 200)
+uv run "$DOUYIN" comments "https://v.douyin.com/xxxx/" --page 2-3
 uv run "$DOUYIN" comments "https://v.douyin.com/xxxx/" --limit 100
 
 # Download the watermark-free video or gallery (unsaved items are listed under "failed")
 uv run "$DOUYIN" download "https://v.douyin.com/xxxx/" -o ./downloads
 ```
 
+### 3. Browse your account
+
+```bash
+uv run "$DOUYIN" likes
+uv run "$DOUYIN" favorites --page 2
+uv run "$DOUYIN" recommendations --page 1-2 --full
+uv run "$DOUYIN" posts --since 2026-12-01
+```
+
+Each command reads the first batch by default. Douyin chooses the batch size. Use `--full` for available Media and Article content, and `--since` on `posts` to filter the selected pages by publication date in Beijing. Listing never opens individual Posts or starts downloads. See the [usage guide](skills/douyin-cli/references/usage.md).
+
 ## Development
 
 Tests run offline against the CLI's JSON output, recorded Douyin responses (`tests/fixtures/`), and a local stand-in for Douyin's CDN:
 
 ```bash
-uv run --no-project --python 3.12 --with pytest --with httpx --with playwright pytest tests
+uv run --no-project --python 3.12 --with pytest --with httpx --with playwright --with tzdata pytest tests
 ```
 
 Lint with the rules pinned in `ruff.toml`:

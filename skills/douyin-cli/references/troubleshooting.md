@@ -4,9 +4,9 @@
 
 | `error.code` | Cause | Action |
 |---|---|---|
-| `NOT_SIGNED_IN` | The Profile has no live Douyin session (never signed in, or it expired), or a `login` ended before sign-in | Run `login` in the user's terminal, or `login --qr` with no screen ([login.md](login.md)), then retry. |
-| `NO_DISPLAY` | `login` needs a window, but this Linux machine has no screen | Run `login --qr` ([login.md](login.md)). |
-| `VERIFICATION_REQUIRED` | Douyin showed a verification page instead of the post, or asked `login --qr` for a check other than the face check | Stop retrying. Run `login`; the user completes the verification in the window; retry once. From `login --qr`: show the user the screenshot its message names, and stop. |
+| `NOT_SIGNED_IN` | The Profile has no live Session | [Sign in](login.md#sign-in-or-resolve-verification). |
+| `NO_DISPLAY` | `login` needs a window, but this Linux machine has no screen | [Sign in with `login --qr`](login.md#sign-in-with-no-screen-login---qr). |
+| `VERIFICATION_REQUIRED` | Douyin showed a challenge | [Check for Verification](login.md#sign-in-or-resolve-verification). |
 | `PROFILE_BUSY` | Another douyin-cli command or the `login` window is using the Profile | Wait for it to finish (or ask the user to close the window), then retry. Run commands one at a time. |
 | `POST_UNAVAILABLE` | The post is private, deleted, region-restricted, or the link led elsewhere | Tell the user. Retrying will not help. |
 | `UNSUPPORTED_POST` | The post is neither a video, a gallery nor an article; the message names its `aweme_type` | Tell the user this kind of post is not supported yet. Retrying will not help. |
@@ -21,7 +21,10 @@
 ## Common Issues
 
 ### Fewer comments than `total`
-`total` counts replies and folded comments too; `has_more: false` means every visible top-level comment was returned.
+`total` counts replies and folded comments too; `has_more: false` means no later batch is indicated. A page range can omit earlier comments.
+
+### A page contains fewer Posts than expected
+Douyin chooses each batch size. Look at `skipped` for excluded Posts and at each returned Post's `error` for missing data. A timeout while waiting for a requested batch raises `FETCH_FAILED`. An empty selection can also mean the range starts beyond the end or no Posts match `--since`.
 
 ### Comments come back empty though `comment_count > 0`
 The author may have restricted comments, or the session is flagged. Check `status`; if signed in, open the post with `--headed` to see what the page shows.

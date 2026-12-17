@@ -9,10 +9,30 @@
 - Web URL: `https://www.douyin.com/video/<id>`, `/note/<id>`, `/article/<id>`, or any URL with `?modal_id=<id>`
 - Bare 19-digit Post ID
 
+## Account lists
+
+```bash
+uv run <skill-dir>/scripts/douyin.py likes
+uv run <skill-dir>/scripts/douyin.py favorites --page 2
+uv run <skill-dir>/scripts/douyin.py recommendations --page 1-2 --full
+uv run <skill-dir>/scripts/douyin.py posts --since 2026-12-01 --page 1-3
+```
+
+All four commands require a signed-in Profile. They read public Posts the user liked, saved, recommended to others (喜欢 → 推荐 on their own profile), or published, respectively. The personalized home feed is outside these lists.
+
+`--page N` selects a single native batch. `--page A-B` selects an inclusive range starting at 1 or higher. The default is page 1. Douyin controls batch size and order. The CLI traverses earlier batches as needed, counts a repeated delivery only once and keeps each ID in its first batch. Ranges stop at the last available batch. A range beyond the end returns no items. A load failure raises `FETCH_FAILED`. Lists have no `--limit`.
+
+Only `posts` accepts `--since YYYY-MM-DD`. It filters the selected pages by publication time from midnight in Asia/Shanghai, inclusive. It never scans extra pages to fill the results. Timestamps in the output stay in UTC. They do not say when the user liked, saved or recommended a Post.
+
+- `data.returned` counts the entries in `data.posts`. `has_more` reflects Douyin's pagination signal and later batches already received, even if filters remove every match.
+- Each summary has `post_id`, `url`, `type`, `title`, `desc`, `author`, `stats`, `create_time`, `duration_ms` and `hashtags`. Only `posts` includes `stats.play_count`. A verified zero stays zero. Unknown counts are `null`.
+- `--full` adds the fields from `read` below, including available Media and Article text. A partial or unknown entry keeps useful fields, with `null` for missing data, `aweme_type` for the source type and an item-level `error`. Check `data.skipped` for reasons such as private, deleted or unavailable Posts.
+- Listing never opens detail pages or downloads files. If a task needs more information, choose the relevant Post ID and run a separate `read` or `download`.
+
 ## `read`: metadata + comments
 
 ```bash
-uv run <skill-dir>/scripts/douyin.py read "<target>"                # + first 20 comments
+uv run <skill-dir>/scripts/douyin.py read "<target>"                # first native batch of comments
 uv run <skill-dir>/scripts/douyin.py read "<target>" --comments 0   # metadata only
 ```
 
@@ -30,15 +50,20 @@ uv run <skill-dir>/scripts/douyin.py read "<target>" --comments 0   # metadata o
 
 Media URLs are watermark-free and expire within hours; use `download` rather than storing them.
 
-`data.comments` (when `--comments` > 0) has the shape below.
+By default, `data.comments` contains the first native batch in the shape below. `--comments 0` omits it.
 
 ## `comments`
 
 ```bash
+uv run <skill-dir>/scripts/douyin.py comments "<target>"
+uv run <skill-dir>/scripts/douyin.py comments "<target>" --page 2-3
 uv run <skill-dir>/scripts/douyin.py comments "<target>" --limit 100
+uv run <skill-dir>/scripts/douyin.py read "<target>" --comments 10
 ```
 
-Returns the first `--limit` top-level comments (default 20, max 200) in Douyin's order (hot first): `post_id`, `total`, `returned`, `has_more`, and `comments`, each with `cid`, `text`, `author`, `author_uid`, `digg_count`, `reply_count`, `create_time`, `ip_label`. There is no cursor: to see more, ask for a larger `--limit`. `total` also counts replies and folded comments, so `returned` can stay below it with `has_more: false`. Larger limits take longer, since the page loads about 10 comments per scroll.
+Both commands default to the first native batch of top-level comments, including an embedded batch when present. `comments --page` uses the account list page rules above. To request a count instead, use `comments --limit N` or `read --comments N` (up to 200). `--page` and `--limit` are mutually exclusive.
+
+The result contains `post_id`, `total`, `returned`, `has_more`, and `comments` in Douyin's order, deduplicated by `cid`. Each comment has `cid`, `text`, `author`, `author_uid`, `digg_count`, `reply_count`, `create_time` and `ip_label`. `total` counts replies and folded comments too, so `returned` can stay below it with `has_more: false`.
 
 ## `download`
 

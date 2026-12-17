@@ -2,6 +2,10 @@
 
 Every commit is pushed straight away: `git push` right after `git commit`, on the same branch.
 
+## Live Douyin tests
+
+Before opening Douyin, inspecting page responses, or diagnosing Verification, read [Profile and sign-in](skills/douyin-cli/references/login.md).
+
 ## Agent skills
 
 ### Issue tracker

@@ -449,6 +449,17 @@ def more_after(pages: list[dict], last: int) -> bool:
     return len(pages) > last or bool(pages and pages[-1].get("has_more"))
 
 
+def valid_folder_id(value: Any) -> bool:
+    return isinstance(value, str) and value.isascii() and value.isdecimal()
+
+
+def selected_folders(pages: list[dict], selection: PageRange) -> Iterator[dict]:
+    for row in selected_items(pages, selection, "collects_list", "collects_id_str"):
+        if not valid_folder_id(row.get("collects_id_str")) or not isinstance(row.get("collects_name"), str):
+            raise CliError("FETCH_FAILED", "Invalid folder in collects/list.", "Retry with --refresh.")
+        yield {"folder_id": row["collects_id_str"], "name": row["collects_name"], "total": _nonnegative_int(row.get("total_number"))}
+
+
 def exclusion(item: dict, since: float | None) -> str | None:
     reason = unavailable_reason(item)
     if reason or since is None:
@@ -941,6 +952,7 @@ class BatchStream:
         self.seen: set[tuple] = set()
         self.ended = False
         self.unreadable = False
+        self.related: list[BatchStream] = []
 
     def capture(self, response: Any) -> None:
         if not self.ended:
@@ -969,6 +981,9 @@ class BatchStream:
                 break
             except TimeoutError:
                 await check_access(page)
+                for other in self.related.copy():
+                    if other is not self:
+                        await other.drain_prefetch(page)
         if response.status == 401:
             raise not_signed_in()
         if not response.ok:
@@ -1001,6 +1016,14 @@ class BatchStream:
         return sum(1 for item in items if item.get(self.id_field)) < limit
 
     async def check_prefetch(self, page: Any) -> None:
+        # One folder view prefetches multiple lists. A challenge on any of them stops the whole page.
+        if self.related:
+            for stream in self.related.copy():
+                await stream.drain_prefetch(page)
+        else:
+            await self.drain_prefetch(page)
+
+    async def drain_prefetch(self, page: Any) -> None:
         # Never defer a challenge behind the requested page boundary. Other failures
         # matter only when the user asks for the missing batch.
         while not self.ended and not self.responses.empty():
@@ -1018,7 +1041,7 @@ class BatchStream:
         while True:
             try:
                 async with asyncio.timeout(DETAIL_WAIT_S):
-                    if self.field == "aweme_list":
+                    if self.field != "comments":
                         await self.check_prefetch(page)
                     else:
                         while not self.ended and not self.responses.empty():
@@ -1997,10 +2020,69 @@ class AccountPage:
     def __init__(self, page: Any, command: str, *, headed: bool = False) -> None:
         self.page = page
         self.command = command
-        tab, endpoint, _ = ACCOUNT_TABS[command]
-        self.url = f"{DOUYIN_HOME}user/self?showTab={tab}"
-        self.batches = BatchStream("aweme_list", "aweme_id", endpoint, headed=headed)
-        self.traffic = PageTraffic(page, {f"/aweme/v1/web/{endpoint}"}, self.batches.capture)
+        self.open_folder: str | None = None
+        self.folder_posts: dict[str, BatchStream] = defaultdict(self.folder_stream)
+        if command == "folders":
+            self.url = f"{DOUYIN_HOME}user/self?showSubTab=favorite_folder&showTab=favorite_collection"
+            endpoint = "collects/list"
+            self.batches = BatchStream("collects_list", "collects_id_str", endpoint, headed=headed)
+            self.batches.related.append(self.batches)
+            self.traffic = PageTraffic(page, {"/aweme/v1/web/collects/list", "/aweme/v1/web/collects/video/list"}, self.capture_folder)
+        else:
+            tab, endpoint, _ = ACCOUNT_TABS[command]
+            self.url = f"{DOUYIN_HOME}user/self?showTab={tab}"
+            self.batches = BatchStream("aweme_list", "aweme_id", endpoint, headed=headed)
+            self.traffic = PageTraffic(page, {f"/aweme/v1/web/{endpoint}"}, self.batches.capture)
+
+    def folder_stream(self) -> BatchStream:
+        stream = BatchStream("aweme_list", "aweme_id", "collects/video/list", headed=self.batches.headed)
+        stream.related = self.batches.related
+        stream.related.append(stream)
+        return stream
+
+    def capture_folder(self, response: Any) -> None:
+        url = urlparse(response.request.url)
+        if url.path.rstrip("/").endswith("/collects/list"):
+            self.batches.capture(response)
+        elif ids := parse_qs(url.query).get("collects_id"):
+            self.folder_posts[ids[0]].capture(response)
+
+    async def find_folder(self, folder_id: str, last: int) -> dict:
+        number = 1
+        while True:
+            pages = await self.batches.collect(self.page, number)
+            for index, folder in enumerate(selected_folders(pages, (1, len(pages)))):
+                if folder["folder_id"] == folder_id:
+                    stream = self.folder_posts[folder_id]
+                    if folder["total"] == 0 and not stream.unreadable and stream.responses.empty() and not stream.pages:
+                        stream.ended = True
+                    # Douyin prefetches the first batch of each folder. Only open a card to advance it.
+                    if last > 1 and self.open_folder is None:
+                        await stream.collect(self.page, 1)
+                        if not stream.ended and len(stream.pages) < last:
+                            card = self.page.locator('ul[data-e2e="scroll-list"] > li:visible').nth(index)
+                            try:
+                                await card.get_by_text(folder["name"], exact=True).click(timeout=DETAIL_WAIT_S * 1000)
+                            except Exception as exc:  # noqa: BLE001 - classify page and locator failures
+                                await check_access(self.page)
+                                raise stream.failure() from exc
+                            self.open_folder = folder_id
+                    return folder
+            if self.batches.ended:
+                raise CliError("FOLDER_NOT_FOUND", "Folder ID absent from this account.", "Check `favorites --folders --refresh`.")
+            number = len(pages) + 1
+
+    def needs_folder_index(self, folder_id: str | None, last: int) -> bool:
+        # The folder detail replaces the cards without changing the URL. Cached batches remain valid,
+        # but advancing a different list requires returning to the index before scrolling.
+        if not self.open_folder or self.open_folder == folder_id:
+            return False
+        if not folder_id:
+            return self.batches.needs_more(last, None)
+        stream = self.folder_posts.get(folder_id)
+        return not stream or stream.needs_more(last, None) or not any(
+            f["folder_id"] == folder_id for f in selected_folders(self.batches.pages, (1, len(self.batches.pages)))
+        )
 
     def matches(self, page: Any, command: str) -> bool:
         return (
@@ -2016,14 +2098,31 @@ async def cmd_list(args: argparse.Namespace, browser: ProfileBrowser) -> dict[st
     ctx = browser.ctx
     page = ctx.pages[0] if ctx.pages else await ctx.new_page()
     current = browser.listing
-    if args.refresh or not current or not current.matches(page, args.command):
+    folder_id = getattr(args, "folder", None)
+    command = "folders" if getattr(args, "folders", False) or folder_id else args.command
+    if args.refresh or not current or not current.matches(page, command) or current.needs_folder_index(folder_id, args.page[1]):
         browser.forget()
-        browser.listing = current = AccountPage(page, args.command, headed=args.headed)
+        browser.listing = current = AccountPage(page, command, headed=args.headed)
         await page.goto(current.url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+    if command == "folders" and not folder_id:
+        pages = await current.batches.collect(page, args.page[1])
+        folders = list(selected_folders(pages, args.page))
+        return {"returned": len(folders), "folders": folders, "has_more": more_after(pages, args.page[1])}
+    folder = await current.find_folder(folder_id, args.page[1]) if folder_id else None
+    stream = current.folder_posts[folder_id] if folder_id else current.batches
     if args.download:
-        return await download_selection(args, ctx, current.batches, page)
-    pages = await current.batches.collect(page, args.page[1])
-    return parse_list(pages, args.page, full=args.full, my_posts=args.command == "posts", since=getattr(args, "since", None))
+        try:
+            data = await download_selection(args, ctx, stream, page)
+        except CliError as exc:
+            if folder and exc.data is not None:
+                exc.data["folder"] = folder
+            raise
+    else:
+        pages = await stream.collect(page, args.page[1])
+        data = parse_list(pages, args.page, full=args.full, my_posts=args.command == "posts", since=getattr(args, "since", None))
+    if folder:
+        data["folder"] = folder
+    return data
 
 
 async def cmd_read(args: argparse.Namespace, browser: ProfileBrowser) -> dict[str, Any]:
@@ -2109,6 +2208,10 @@ def build_parser() -> argparse.ArgumentParser:
     for name, (_, _, help_text) in ACCOUNT_TABS.items():
         listing = sub.add_parser(name, help=help_text, description=help_text)
         listing.add_argument("--page", type=page_range, default=(1, 1), metavar="N|A-B", help=PAGE_HELP)
+        if name == "favorites":
+            view = listing.add_mutually_exclusive_group()
+            view.add_argument("--folders", action="store_true", help="List Favorites Folders (收藏夹).")
+            view.add_argument("--folder", metavar="ID", help="Read public Posts in this Favorites Folder.")
         if name == "posts":
             listing.add_argument(
                 "--since",
@@ -2118,6 +2221,8 @@ def build_parser() -> argparse.ArgumentParser:
             )
         listing.add_argument("--refresh", action="store_true", help="Discard the current list and fetch it again.")
         download_options(listing)
+        if name == "favorites":
+            listing.set_defaults(out=None)  # distinguish an explicit -o when listing folders
         listing.add_argument("--download", action="store_true", help="Download the selected public Posts using list Media.")
         listing.add_argument("--only", type=post_ids, metavar="ID,ID", help="Restrict --download to these Post IDs.")
         listing.add_argument("--full", action="store_true", help="Include available Media and Article content from the list.")
@@ -2342,6 +2447,14 @@ def fetch_failure(exc: Exception) -> CliError:
 def main(*, persistent: bool = True) -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.command == "favorites":
+        if args.folder is not None and not valid_folder_id(args.folder):
+            parser.error("--folder expects a numeric Folder ID from --folders")
+        if args.folders and (args.out is not None or args.full or args.download or args.no_media or args.cover
+                             or args.music or args.desc or args.overwrite or args.only):
+            parser.error("--folders accepts only --page and --refresh after favorites")
+        if args.out is None:
+            args.out = "./downloads"
     if getattr(args, "only", None) and not args.download:
         parser.error("--only requires --download")
     cmd = " ".join(filter(None, (args.command, getattr(args, "action", None))))

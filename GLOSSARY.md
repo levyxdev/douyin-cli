@@ -38,7 +38,10 @@ _Avoid_: like count (the number of likes a **Post** has received)
 The public **Posts** the **Signed-in User** has saved on Douyin.
 
 **Favorites Folder**:
-A group of **Favorites** the **Signed-in User** organizes together on Douyin (收藏夹).
+A group of **Favorites** the **Signed-in User** organizes together on Douyin (收藏夹). Its total is the item count Douyin reports for the whole folder.
+
+**Folder ID**:
+The number Douyin assigns to identify a **Favorites Folder** independently of its name.
 
 **My Recommendations**:
 The public **Posts** the **Signed-in User** has recommended to others on Douyin (我的推荐).
@@ -48,7 +51,7 @@ _Avoid_: Recommended Feed (the Posts Douyin suggests to the user on the home pag
 The public **Posts** published by the **Signed-in User**.
 
 **Native Batch**:
-The group of entries Douyin returns together when a list of **Posts** or **Comments** loads or advances. Douyin determines the size and order of each group.
+The group of entries Douyin returns together when a list of **Posts**, **Comments** or **Favorites Folders** loads or advances. Douyin determines the size and order of each group.
 _Avoid_: fixed-size page
 
 **Download Selection**:

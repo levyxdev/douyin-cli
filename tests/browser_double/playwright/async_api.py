@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 home = Path.home()
 PID = "7000000000000000001"
+FOLDERS = ["7100000000000000001", "7100000000000000002"]
 
 
 def log(line):
@@ -43,12 +44,33 @@ class Page:
         if inspect.isawaitable(event):
             await event
 
+    async def folder_batch(self, index, desc, more=False):
+        row = {"aweme_id": str(int(PID) + (2 if desc == "next" else index)), "aweme_type": 0, "desc": desc}
+        await self.emit(f"collects/video/list/?collects_id={FOLDERS[index]}", {"aweme_list": [row], "has_more": more})
+
+    def locator(self, selector):
+        def card(index):
+            async def click(**kwargs):
+                assert index == 0
+                await self.folder_batch(index, "next")
+
+            return SimpleNamespace(get_by_text=lambda *args, **kwargs: SimpleNamespace(click=click))
+
+        return SimpleNamespace(nth=card)
+
     async def goto(self, url, **kwargs):
         self.url = url
         if url == "https://www.douyin.com/":
             log("login")
             return
         self.events["framenavigated"](self)
+        if "showSubTab=favorite_folder" in url:
+            log("favorite_folder")
+            rows = [{"collects_id_str": fid, "collects_name": "旅行", "total_number": 2-i} for i, fid in enumerate(FOLDERS)]
+            await self.emit("collects/list/", {"collects_list": rows, "has_more": False})
+            await self.folder_batch(1, "other")
+            await self.folder_batch(0, "first", more=True)
+            return
         if "/video/" in url:
             log("detail")
             await self.emit(

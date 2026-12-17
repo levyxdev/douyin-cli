@@ -30,6 +30,8 @@ uv run <skill-dir>/scripts/douyin.py read "<douyin-url-or-share-text>"
 # Public Posts from the signed-in account
 uv run <skill-dir>/scripts/douyin.py likes
 uv run <skill-dir>/scripts/douyin.py favorites --page 2
+uv run <skill-dir>/scripts/douyin.py favorites --folders
+uv run <skill-dir>/scripts/douyin.py favorites --folder 7100000000000000001 --page 1-2
 uv run <skill-dir>/scripts/douyin.py recommendations --page 1-2 --full
 uv run <skill-dir>/scripts/douyin.py posts --since 2026-12-01
 
@@ -44,7 +46,9 @@ uv run <skill-dir>/scripts/douyin.py comments "<douyin-url-or-share-text>" --lim
 uv run <skill-dir>/scripts/douyin.py download "<douyin-url-or-share-text>" -o ./downloads
 ```
 
-`recommendations` reads Posts the user recommended to others (喜欢 → 推荐). Lists and comments default to the first native batch. Check each list item's `error` and the list's `skipped` entries. Use a separate `read` or `download` only when the task needs it.
+`favorites` combines all Favorites. For a named 收藏夹, use `favorites --folders` and check further pages while `has_more` is true. Match the name to a `folder_id` and use `--folder ID` for reads and requested downloads. If multiple folders match, ask which one to use.
+
+`recommendations` reads Posts the user recommended to others (喜欢 → 推荐). Lists and comments default to the first native batch. Check each Post's `error` and the list's `skipped` entries. Use a separate `read` or `download` only when the task needs it.
 
 Run commands one at a time. The Profile browser closes after two idle minutes. Use `close` to release it sooner and `--refresh` on a list to discard prefetched results. Only use `--download` for a requested Download Selection. If specific IDs are missing, report them and keep the selection unchanged. Use `--overwrite` only when the user wants existing files replaced.
 
@@ -67,6 +71,7 @@ Invalid arguments print usage on stderr and exit with status 2. Each valid invoc
 - `NO_DISPLAY` -> `login` has no screen for its window here: [sign in with `login --qr`](references/login.md#sign-in-with-no-screen-login---qr).
 - `PROFILE_BUSY` -> another command or the login window holds the Profile; wait for it, then retry.
 - `POST_UNAVAILABLE` -> tell the user the post is private, deleted, or restricted.
+- `FOLDER_NOT_FOUND` -> check the current account's Folder IDs with `favorites --folders --refresh`.
 - `UNSUPPORTED_POST` -> tell the user this kind of post is not supported yet.
 - `INVALID_URL` -> ask the user for a Douyin share link, video URL, or 19-digit Post ID.
 - `BROWSER_MISSING` / `XVFB_MISSING` / `DEPENDENCY_ERROR` -> read [references/install.md](references/install.md).

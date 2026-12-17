@@ -492,3 +492,87 @@ def test_history_updates_on_the_same_document_keep_prefetched_batches(cli):
     browser.initial = [first, second]
     out = run("favorites", "--page", "2")
     assert out["ok"] and out["data"]["posts"][0]["type"] == "gallery"
+
+
+def folder_list(*rows, more=False):
+    return response("collects/list/", {"collects_list": list(rows), "cursor": len(rows), "has_more": more, "total_number": len(rows)})
+
+
+def test_empty_folder_list(cli):
+    browser, run = cli
+    browser.initial = [folder_list()]
+    assert run("favorites", "--folders")["data"] == {"returned": 0, "folders": [], "has_more": False}
+    assert "showSubTab=favorite_folder" in browser.visited[0]
+
+
+FID = "7100000000000000001"
+OTHER = "7100000000000000002"
+
+
+def folder(fid, total=2):
+    return {"collects_id_str": fid, "collects_id": int(fid), "collects_name": "旅行", "total_number": total, "user_info": {}}
+
+
+def test_folder_pages_preserve_first_occurrence_and_reported_totals(cli):
+    browser, run = cli
+    browser.initial = [folder_list(folder(OTHER), more=True)]
+    browser.scrolls = [[folder_list(folder(OTHER), folder(FID, 0))]]
+    assert run("favorites", "--folders", "--page", "2")["data"] == {
+        "returned": 1, "folders": [{"folder_id": FID, "name": "旅行", "total": 0}], "has_more": False,
+    }
+
+
+def folder_posts(fid, *posts, more=0):
+    return response(f"collects/video/list/?collects_id={fid}", {"aweme_list": list(posts), "cursor": 10 if more else 0, "has_more": more})
+
+
+def test_selected_folder_only_returns_its_public_posts(cli):
+    browser, run = cli
+    video = fixture("detail_video.json")["aweme_detail"]
+    gallery = fixture("detail_gallery.json")["aweme_detail"]
+    browser.initial = [folder_list(folder(OTHER), more=True), favorite(gallery), folder_posts(OTHER, gallery)]
+    browser.scrolls = [[folder_list(folder(FID)), folder_posts(FID, video, {**gallery, "status": {"private_status": 1}})]]
+    data = run("favorites", "--folder", FID, "--full")["data"]
+    assert data["folder"] == {"folder_id": FID, "name": "旅行", "total": 2}
+    assert data["returned"] == 1 and data["posts"][0]["media"]["video"]
+    assert data["skipped"] == [{"post_id": gallery["aweme_id"], "reason": "private"}]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_folder_lookup_requires_an_exhausted_list_before_reporting_missing(cli, broken):
+    browser, run = cli
+    browser.initial = [folder_list(folder(OTHER), more=True)]
+    browser.scrolls = [[response("collects/list/", {"status_code": 1}) if broken else folder_list()]]
+    out = run("favorites", "--folder", FID)
+    assert out["error"]["code"] == ("FETCH_FAILED" if broken else "FOLDER_NOT_FOUND")
+
+
+def test_invalid_folder_metadata_is_a_failed_load(cli):
+    browser, run = cli
+    browser.initial = [folder_list({**folder(FID), "collects_id_str": None})]
+    assert run("favorites", "--folder", FID)["error"]["code"] == "FETCH_FAILED"
+
+
+def test_folder_without_posts_needs_no_video_response(cli):
+    browser, run = cli
+    browser.initial = [folder_list(folder(FID, 0))]
+    data = run("favorites", "--folder", FID)["data"]
+    assert data["returned"] == 0 and data["posts"] == [] and not data["has_more"]
+
+
+def test_prefetched_folder_challenge_stops_before_download(cli, tmp_path):
+    browser, run = cli
+    browser.initial = [
+        folder_list(folder(FID), folder(OTHER)),
+        folder_posts(FID, fixture("detail_article.json")["aweme_detail"]),
+        response(f"collects/video/list/?collects_id={OTHER}", {"status_msg": "验证"}),
+    ]
+    out = run("favorites", "--folder", FID, "--download", "-o", str(tmp_path))
+    assert out["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert not list(tmp_path.glob("*.md"))
+
+
+def test_empty_folder_failure_is_not_silently_treated_as_success(cli):
+    browser, run = cli
+    browser.initial = [folder_list(folder(FID, 0)), response(f"collects/video/list/?collects_id={FID}", {}, 503)]
+    assert run("favorites", "--folder", FID)["error"]["code"] == "FETCH_FAILED"

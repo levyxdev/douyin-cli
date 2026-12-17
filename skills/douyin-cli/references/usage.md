@@ -29,6 +29,21 @@ Only `posts` accepts `--since YYYY-MM-DD`. It filters the selected pages by publ
 - `--full` adds the fields from `read` below, including available Media and Article text. A partial or unknown entry keeps useful fields, with `null` for missing data, `aweme_type` for the source type and an item-level `error`. Check `data.skipped` for reasons such as private, deleted or unavailable Posts.
 - Listing alone never opens detail pages or downloads files. If a task needs more information, choose the relevant Post ID and run a separate `read` or `download`.
 
+### Favorites Folders (收藏夹)
+
+```bash
+uv run <skill-dir>/scripts/douyin.py favorites --folders
+uv run <skill-dir>/scripts/douyin.py favorites --folder 7100000000000000001 --page 1-2 --full
+uv run <skill-dir>/scripts/douyin.py favorites --folder 7100000000000000001 --page 2 --download
+```
+
+Plain `favorites` reads all Favorites together. Choose one of these options to narrow the view.
+
+- `--folders` lists folders in Douyin's order. It accepts `--page` and `--refresh`. The result has `returned`, `has_more` and `folders`. Each folder has a string `folder_id`, a `name` and Douyin's reported `total` for the whole folder. The total does not tell you how many public Posts a page will return.
+- `--folder ID` looks up that ID across the account's folder list. Use the exact ID even if two names match. All usual Post options apply. Here `--page` selects batches of Posts within that folder. Reads and downloads include the selected folder in `data.folder`.
+
+An empty list or empty folder returns zero entries. An unknown ID returns `FOLDER_NOT_FOUND` after the last folder batch. A failed load returns `FETCH_FAILED`. Use `--refresh` to discard prefetched folder data.
+
 ## Download Selection
 
 ```bash

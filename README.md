@@ -66,11 +66,15 @@ uv run "$DOUYIN" download "https://v.douyin.com/xxxx/" -o ./downloads
 ```bash
 uv run "$DOUYIN" likes
 uv run "$DOUYIN" favorites --page 2
+uv run "$DOUYIN" favorites --folders
+uv run "$DOUYIN" favorites --folder 7100000000000000001 --page 1-2
 uv run "$DOUYIN" recommendations --page 1-2 --full
 uv run "$DOUYIN" posts --since 2026-12-01
 ```
 
 Each command reads the first batch by default. Douyin chooses the batch size. Use `--full` for available Media and Article content, and `--since` on `posts` to filter the selected pages by publication date in Beijing. Listing alone never opens individual Posts or starts downloads.
+
+Use `favorites --folders` to list your 收藏夹. Pass a returned `folder_id` to `favorites --folder` to browse that folder or add `--download` to save a selection. Plain `favorites` still shows all Favorites together.
 
 ### 4. Download a selection
 

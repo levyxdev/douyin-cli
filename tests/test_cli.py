@@ -268,3 +268,13 @@ def test_invalid_download_selection_cannot_expand_to_all_posts(home, selection):
         env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)}, capture_output=True, text=True,
     )
     assert proc.returncode == 2 and "Post ID" in proc.stderr
+
+
+@pytest.mark.parametrize("options", [
+    ["--folder", ""], ["--folder", "旅行"], ["--folders", "--folder", "123"],
+    ["--folders", "--full"], ["--folders", "--download"], ["--folders", "--cover"], ["--folders", "-o", "./downloads"],
+])
+def test_invalid_folder_options_are_rejected_before_login(home, options):
+    proc = subprocess.run([sys.executable, str(SCRIPT), "favorites", *options], cwd=home,
+                          env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)}, capture_output=True, text=True)
+    assert proc.returncode == 2 and "usage:" in proc.stderr

@@ -99,6 +99,26 @@ def test_a_headed_read_with_no_screen_and_no_xvfb_says_how_to_install_it(home: P
     assert "apt-get install -y xvfb" in out["error"]["hint"]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux runs with no screen")
+def test_login_with_no_screen_points_to_scanning_qr_codes(home: Path) -> None:
+    out = run_cli(home, "login", env={"DISPLAY": None})
+
+    assert out["ok"] is False
+    assert out["error"]["code"] == "NO_DISPLAY"
+    assert "login --qr" in out["error"]["hint"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Xvfb stands in for a screen only on Linux")
+def test_login_by_qr_code_with_no_screen_and_no_xvfb_says_how_to_install_it(home: Path, tmp_path: Path) -> None:
+    bare_path = tmp_path / "bin"
+    bare_path.mkdir()
+
+    out = run_cli(home, "login", "--qr", env={"DISPLAY": None, "PATH": str(bare_path)})
+
+    assert out["ok"] is False
+    assert out["error"]["code"] == "XVFB_MISSING"
+
+
 @pytest.mark.parametrize("command", ["likes", "favorites", "recommendations", "posts"])
 def test_account_lists_require_a_session(home: Path, command: str) -> None:
     out = run_cli(home, command, "--page", "2-3", "--full")

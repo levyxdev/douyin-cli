@@ -1,0 +1,217 @@
+{
+ "_note": "Recorded from douyin.com in December 2026: the login code's responses under Xvfb, the rest during a real Login by scanning that ended signed in. The account's names, avatar, phone, ids, tickets and profile are replaced or left out.",
+ "get_qrcode": {
+  "data": {
+   "app_name": "抖音",
+   "captcha": "",
+   "copywriting": "{\"desc\":\"为保障账号安全，请使用[color=red]「抖音 APP」[/]扫码验证，以确保为本人操作\",\"page_title\":\"身份验证\",\"title\":\"请使用已登录账号的设备扫码\"}",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "expire_time": 1797469840,
+   "frontier_params": {
+    "access_key": "809abe23551692ec69dab8dce8986318",
+    "frontier_device": "7720072650613147136",
+    "method": 1,
+    "product_id": 971,
+    "service_id": 1024
+   },
+   "is_frontier": true,
+   "qrcode": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQMAAADOtka5AAAABlBMVEX///8AAABVwtN+AAACzklEQVR42uzdMbLiMAyAYTEpKDlCjvKORo7GUTgCZQoG79iSbTkY8pqdeZhfzYMFvk4TW5K9QhAEQRAEQRAE8dfjJ5S4iMzpxSoyxXcpzmv6c6jfewAAAPSA/PYYLlO42stwj/JV5BQWMeC2/QUAwGhAyqClAZYpXA4+yxIQX98BAAB+BcRfxX+2J1O4pSdT+gAA4HuA7SptDuU5JQAAAPtAWeaJzPGdfS/+sWWeZePuOhEA4JMBt/3PD6BVznfNsgjUR9Zu/QAA4JsBH5NWDEQiUOIYf3T9VZEaAOCDgbaWFvKTyeVMXr7dzLoAAAB0gZhpccsj8nO374mcQ7EW3fJIkQEARgZuuUljqzRJeTWH0qRJsi7fBAAAoAdoWz/Vn6N1aLNRAU3TV1seAIAxgFIyO5a+pC7GgvvAZVl/rAwAAKCWzFLSFSD3Yk5By9QpaXUsIDwAAEYExPqSZ7eXOfqlmY5Y5u3/Mm23PAAAAJstT85GP0tWP5gfJTGfO54AAMMA+qFmySlYMtleyNZsCVj73X8AAAAXz+ddrGId1lqxPnayEQBgEEC3/7kv6fr9bl45J1zJKwAAgNcHJHXG3z+LLFyRrd/xBAAYAxDxJbM0r+xKZjoWIFK2PN36AQAAQJlX1gfQ3azVV6xLZ8a9BAAYEXhszn7lE5al+59nL0/b8jMAAMDTMs/3YlLFQKfHVK4Va6njmgAA4wHtJExesNXbkpZ2AzTtjJUBAHwt8HSqTOoJy7LlcR+8qB8AAHw80F68p00ad41F2ufkQWYAAIB3QOcejHqLpR03s+PKbyvbAACfD/j7kR6+Yamzl7l7o6s02blgCQAAoHb/rTCd583awnT/9AAAwGhA6kvqiKW/bCw3LNd69BIAACC8u7mvTbo5lAsy/AEzAQAYEmgu3gub8y7t7L6I/88pAAAACIIgCIIgCIIg/nP8CwAA//9TarqCfcJk4AAAAABJRU5ErkJggg==",
+   "qrcode_index_url": "https://api.amemv.com/ucenter_web/app/aweme/scan_login/index/douyin_scan_code_login/cn/app/index.html?_pia_=1&hide_nav_bar=1&is_new_login=1&loader_name=forest&next_url=https%3A%2F%2Fapi.amemv.com%2Fpassport%2Fmobile%2Fscan_qrcode%2F&qr_source_aid=6383&scene=&source=&token=55c4de8a3499cfec322db02f0d2fd07c_lf&verify_reason=&verify_scene=&verify_ticket=&web_app_from=rcode",
+   "token": "55c4de8a3499cfec322db02f0d2fd07c_lf",
+   "web_name": "抖音"
+  },
+  "message": "success"
+ },
+ "check_new": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "extra": "",
+   "scan_app_id": 0,
+   "status": "new"
+  },
+  "message": "success"
+ },
+ "check_expired": {
+  "data": {
+   "app_name": "抖音",
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "expire_time": 1797469900,
+   "frontier_params": {
+    "access_key": "809abe23551692ec69dab8dce8986318",
+    "frontier_device": "7720072650613147136",
+    "method": 1,
+    "product_id": 971,
+    "service_id": 1024
+   },
+   "is_frontier": true,
+   "qrcode": "iVBORw0KGgoAAAANSUhEUgAAAgAAAAIAAQMAAADOtka5AAAABlBMVEX///8AAABVwtN+AAAC10lEQVR42uzcMZKzOgzAcTEUKTlCjpKjwdE4So6QMgUTvcG2hGDNJsUrvnj/qrIL/DqPLVm2EARBEARBEARB/OtxU49ZRDp9iD7Tg5dcVUTG9Jd023svAACAGmB/XnTu9b7+Wl9a1k/uIoNOUoDH8QsAgNaA6/rFlACLqde5+znKkgwAAPAJsD5cZ6Y+fSX6SDNTr3cAgL8EyPrzsQFplSaXMk8BAAC8A3yZV355yiO2zCuj8e06EQDgm4GQ/tsE9JRxKen/UKas+0f1AwCAvwzEKCnP4b+X9X/3j4rUAABfDBxqaWnMPGXUnP77lJWWb9maAQAAToCc8ojcFrke6wcpF1pTHqtYAwA0C6S5aChPrq/1Z0j/bZPG6gLjUt39BwAAyA+LtZQJSLb3Bhum+kvKAwDQDpCy/JzZDOHVXfpvLTLVwQQAACBhY3NrKxsXL0x7Y42qXHTqq7U0AIDvB25WJ8uDydL/xZdmWbb0f+orKQ8AAECYmfS5W+bpVkCzwoINzNsLAKBJoPP0X7fMZioFZy8mq9UFBAAA4AQokVsxdasfpCkrz1M+TC/14QwA0ATQ+SpttrNf2Xp5LnQrdQEfVwAAANUDkrbjKX2ppW27/97I7P3KAACtArYX4yWznOXbKk1tw7KkPNNJYRkAAMDe8w2YQff9yvsHAgDQMGCHwkJdOa/SQu9+Sv+9yAYAADCe9CuH7rG8sXnssbEdT13qzf8AAN8PpJLZYzthGcZMGGXhfova7j8AAEDtVFnYi4mFBdn12AAAtAbsL97zTX71VZrmurL1m9UPwgAAABzuwbBTZTboSiOAxiv9fr1IAwDgm4F4P9LxUFhoC9i1yAAAALwFJG7S/CxM96dbpgAALQHS+Z0wfj9S2LBMqzQAAIAzIC7zygVL9p5fkBE7BAQAoElgd/Gex+JHL0Pvfq63zQAAADWAIAiCIAiCIAji/4//AgAA//+xSq+d0mOpgAAAAABJRU5ErkJggg==",
+   "qrcode_index_url": "https://api.amemv.com/ucenter_web/app/aweme/scan_login/index/douyin_scan_code_login/cn/app/index.html?_pia_=1&hide_nav_bar=1&is_new_login=1&loader_name=forest&next_url=https%3A%2F%2Fapi.amemv.com%2Fpassport%2Fmobile%2Fscan_qrcode%2F&qr_source_aid=6383&scene=&source=&token=7f1ece40761339df75ef915b8003ba87_lq&verify_reason=&verify_scene=&verify_ticket=&web_app_from=rcode",
+   "status": "expired",
+   "token": "7f1ece40761339df75ef915b8003ba87_lq",
+   "web_name": "抖音"
+  },
+  "message": "success"
+ },
+ "check_scanned": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "extra": "{\"scan_by\":\"1128\"}",
+   "scan_app_id": 1128,
+   "scan_device_info": {
+    "device_id": 0,
+    "app_id": 0,
+    "ip": "",
+    "verify_time": 0,
+    "verify_way": "",
+    "scan_device_display_name": "手机"
+   },
+   "scan_user_info": {
+    "user_id": 0,
+    "screen_name": "",
+    "avatar_url": "https://p26.douyinpic.com/aweme/avatar-redacted.jpeg"
+   },
+   "status": "scanned"
+  },
+  "message": "success"
+ },
+ "check_2046": {
+  "data": {
+   "account_flow": "verify",
+   "biz_params": {
+    "passport_mfa_retry_tag": "1",
+    "std_verify_flow_id": "redacted.login",
+    "std_verify_scene": "account_login",
+    "std_verify_template": "ato_web",
+    "std_verify_token": "redacted_hl",
+    "std_verify_type": "MFA",
+    "std_verify_way": ""
+   },
+   "captcha": "",
+   "common_params": {
+    "copywriting": "{\"title\":\"身份验证\",\"desc\":\"为保障账号安全，请先完成身份验证，以确保为本人操作\"}",
+    "copywriting_key": "qr_connect",
+    "ies_safety_diversion_tag": "mfa",
+    "new_verify_flow": "",
+    "std_verify_flow_id": "redacted.login",
+    "std_verify_scene": "account_login",
+    "std_verify_template": "ato_web",
+    "std_verify_token": "redacted_hl",
+    "std_verify_type": "MFA",
+    "std_verify_way": ""
+   },
+   "desc_url": "",
+   "description": "为保障你的账号安全，请前往抖音APP完成验证后再进行登录",
+   "encrypt_uid": "redacted",
+   "error_code": 2046,
+   "event_params": {
+    "is_oper_staff": "0",
+    "log_id": "redacted",
+    "std_verify_flow_id": "redacted.login",
+    "std_verify_scene": "account_login",
+    "std_verify_template": "ato_web",
+    "std_verify_token": "redacted_hl",
+    "std_verify_type": "MFA",
+    "std_verify_way": "",
+    "verify_reason": "ato_web",
+    "verify_scene": "qr_connect"
+   },
+   "extra_params": {
+    "fold_verify_way": "1",
+    "log_id": "redacted",
+    "use_server_sort": "1"
+   },
+   "pack_verify_way": true,
+   "passport_scene": "login",
+   "schema": "sslocal://webview/?append_common_params=1&append_global_props=screenWidth%2CstatusBarHeight&bdhm_bid=ucenter_web&bdhm_pid=heshen&block_back_press=1&container_bg_color=%2523f8f8f8&disable_bounce=1&hide_nav_bar=1&loading_bg_color=%2523f8f8f8&should_full_screen=1&should_full_screen=1&status_font_mode=1",
+   "url": "https://auth.zijieapi.com/ucenter_web/app/second_verification_web/dist/index.umd.production.js?error_code=2046&std_verify_flow_id=redacted&std_verify_scene=account_login&std_verify_template=ato_web&std_verify_token=redacted&std_verify_type=MFA&std_verify_way=&verify_ways=face_verify%2Cmobile_sms_verify%2Cpwd_verify%2Cmobile_up_sms_verify",
+   "user_info": {
+    "avatar_url": "https://p11.douyinpic.com/aweme/avatar-redacted.jpeg",
+    "nickname": "某用户",
+    "mobile_info": null
+   },
+   "verify_scene_desc": "为保证帐号安全，请完成身份验证",
+   "verify_ways": [
+    {
+     "auth_ticket": "redacted_hl",
+     "avatar_url": "https://p11.douyinpic.com/aweme/avatar-redacted.jpeg",
+     "cert_app_id": "6383",
+     "flow": "auth_multi_panel",
+     "identity_name": "**某",
+     "is_auth_verify": "true",
+     "nick_name": "某***",
+     "scene": "mfa",
+     "verify_way": "face_verify"
+    },
+    {
+     "act_type": "22",
+     "mobile": "138******00",
+     "verify_way": "mobile_sms_verify"
+    },
+    {
+     "verify_way": "pwd_verify"
+    },
+    {
+     "channel_mobile": "9576611003",
+     "mobile": "138******00",
+     "sms_content": "YZ",
+     "verify_way": "mobile_up_sms_verify"
+    }
+   ]
+  },
+  "message": "error"
+ },
+ "get_auth_ticket": {
+  "data": {
+   "auth_ticket": "redacted_hl",
+   "cert_app_id": 6383,
+   "flow": "auth_multi_panel",
+   "scene": "mfa"
+  },
+  "message": "success"
+ },
+ "verify_auth_ticket_pending": {
+  "data": {
+   "check_result": 2,
+   "has_action_query": false,
+   "mobile_carrier": "",
+   "ticket": ""
+  },
+  "message": "success"
+ },
+ "verify_auth_ticket_passed": {
+  "data": {
+   "check_result": 1,
+   "has_action_query": true,
+   "mobile_carrier": "",
+   "ticket": "redacted"
+  },
+  "message": "success"
+ },
+ "check_confirmed": {
+  "data": {
+   "captcha": "",
+   "desc_url": "",
+   "description": "",
+   "error_code": 0,
+   "extra": "{\"scan_by\":\"1128\"}",
+   "redirect_url": "https://www.douyin.com",
+   "scan_app_id": 1128,
+   "status": "confirmed",
+   "user_data": {
+    "_note": "the signed-in account's profile, left out"
+   }
+  },
+  "message": "success"
+ }
+}

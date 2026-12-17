@@ -5,6 +5,7 @@
 | `error.code` | Cause | Action |
 |---|---|---|
 | `NOT_SIGNED_IN` | The Profile has no live Session | [Sign in](login.md#sign-in-or-resolve-verification). |
+| `NO_DISPLAY` | `login` needs a window, but this Linux machine has no screen | [Sign in with `login --qr`](login.md#sign-in-with-no-screen-login---qr). |
 | `VERIFICATION_REQUIRED` | Douyin showed a challenge | [Check for Verification](login.md#sign-in-or-resolve-verification). |
 | `PROFILE_BUSY` | Another douyin-cli command or the `login` window is using the Profile | Wait for it to finish (or ask the user to close the window), then retry. Run commands one at a time. |
 | `POST_UNAVAILABLE` | The post is private, deleted, region-restricted, or the link led elsewhere | Tell the user. Retrying will not help. |

@@ -47,6 +47,13 @@ _Avoid_: Recommended Feed (the Posts Douyin suggests to the user on the home pag
 **My Posts**:
 The public **Posts** published by the **Signed-in User**.
 
+**Native Batch**:
+The group of entries Douyin returns together when a list of **Posts** or **Comments** loads or advances. Douyin determines the size and order of each group.
+_Avoid_: fixed-size page
+
+**Download Selection**:
+The public **Posts** chosen for download from one or more **Native Batches** of an account list. A selection can include all eligible **Posts** in those batches or just the ones identified by specific **Post IDs**.
+
 **Profile**:
 The dedicated browser profile douyin-cli reads Douyin through, holding the user's **Session**; separate from the user's everyday browser.
 _Avoid_: browser data, user data dir, cookie jar

@@ -54,7 +54,7 @@ Run commands one at a time. Each command needs exclusive use of the Profile. A d
 
 ## Error Handling Contract
 
-Every command prints `{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. On `ok: false`, act on `error.code`:
+Invalid arguments print usage on stderr and exit with status 2. Each valid invocation prints `{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. On `ok: false`, act on `error.code`:
 
 - `NOT_SIGNED_IN` / `VERIFICATION_REQUIRED` -> follow the [login steps for the reported code](references/login.md#sign-in-or-resolve-verification).
 - `PROFILE_BUSY` -> another command or the login window holds the Profile; wait for it, then retry.

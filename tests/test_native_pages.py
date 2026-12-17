@@ -227,16 +227,26 @@ def test_comments_by_native_page_or_explicit_count(cli, command, args, count, st
     assert result["has_more"] is (start != "评论 5")
 
 
-def test_embedded_first_comments_lead_even_with_prefetched_api_detail(cli):
-    browser, run = cli
+def embedded_with_prefetch(browser, *, at_end=False):
     pid = "7000000000000000003"
     detail = fixture("detail_gallery.json")
     detail["aweme_detail"]["aweme_id"] = pid
-    browser.evaluate = AsyncMock(return_value=fixture("embedded_gallery.json"))
+    chunks = fixture("embedded_gallery.json")
+    if at_end:
+        chunks = [s.replace(r"\"total\": 62", r"\"total\": 20") for s in chunks]
+    browser.evaluate = AsyncMock(return_value=chunks)
+    final = fixture("comment_pages.json")[2]
+    final["has_more"] = 0
     browser.initial = [
         response(f"aweme/detail/?aweme_id={pid}", detail),
-        comments_response(fixture("comment_pages.json")[2], pid),
+        comments_response(final, pid),
     ]
+    return pid
+
+
+def test_embedded_first_comments_lead_even_with_prefetched_api_detail(cli):
+    browser, run = cli
+    pid = embedded_with_prefetch(browser)
     data = run("read", pid)["data"]["comments"]
     assert data["returned"] == 18
     assert data["comments"][0]["text"] == "嵌入评论 0"
@@ -245,17 +255,35 @@ def test_embedded_first_comments_lead_even_with_prefetched_api_detail(cli):
 
 def test_embedded_comments_count_later_batches_already_received(cli):
     browser, run = cli
-    pid = "7000000000000000003"
-    detail = fixture("detail_gallery.json")
-    detail["aweme_detail"]["aweme_id"] = pid
-    chunks = fixture("embedded_gallery.json")
-    browser.evaluate = AsyncMock(return_value=[s.replace(r"\"total\": 62", r"\"total\": 20") for s in chunks])
-    final = fixture("comment_pages.json")[2]
-    final["has_more"] = 0
-    browser.initial = [
-        response(f"aweme/detail/?aweme_id={pid}", detail),
-        comments_response(final, pid),
-    ]
+    pid = embedded_with_prefetch(browser, at_end=True)
     data = run("comments", pid, "--page", "2")["data"]
     assert data["returned"] == 10
     assert data["has_more"] is False
+
+
+@pytest.mark.parametrize("args", [[], ["--page", "2"]])
+def test_a_final_list_batch_ends_collection_even_with_later_traffic(cli, args):
+    browser, run = cli
+    browser.initial = [
+        favorite(fixture("detail_video.json")["aweme_detail"], more=False),
+        favorite(fixture("detail_gallery.json")["aweme_detail"], cursor=11),
+        response("aweme/listcollection/", {}, status=503),
+    ]
+    data = run("favorites", *args)["data"]
+    assert data["has_more"] is False
+    assert [post["post_id"] for post in data["posts"]] == ([] if args else [PID])
+
+
+def test_explicit_comment_counts_ignore_empty_entries_and_fail_on_a_broken_next_batch(cli):
+    browser, run = cli
+    first, final, _ = fixture("comment_pages.json")
+    first["comments"].insert(0, None)
+    final["has_more"] = 0
+    browser.initial = [
+        response(f"aweme/detail/?aweme_id={PID}", fixture("detail_video.json")),
+        comments_response(first),
+    ]
+    browser.scrolls = [[comments_response(final)]]
+    assert run("comments", PID, "--limit", "6")["data"]["returned"] == 6
+    browser.scrolls = [[response(f"comment/list/?aweme_id={PID}", {}, status=502)]]
+    assert run("comments", PID, "--page", "2")["error"]["code"] == "FETCH_FAILED"

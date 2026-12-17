@@ -50,7 +50,7 @@ uv run <skill-dir>/scripts/douyin.py read "<target>" --comments 0   # metadata o
 
 Media URLs are watermark-free and expire within hours; use `download` rather than storing them.
 
-`data.comments` (when `--comments` > 0) has the shape below.
+By default, `data.comments` contains the first native batch in the shape below. `--comments 0` omits it.
 
 ## `comments`
 

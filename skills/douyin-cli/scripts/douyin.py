@@ -26,6 +26,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,9 @@ ACCOUNT_TABS = {
     "recommendations": ("recommend", "familiar/recommend/feed", "Posts you recommended to others"),
     "posts": ("post", "aweme/post", "Posts you published"),
 }
+VIDEO_TYPE = 0
+GALLERY_TYPE = 68
+ARTICLE_TYPE = 163
 MAX_COMMENTS = 200
 PAGE_TIMEOUT_MS = 45_000
 DETAIL_WAIT_S = 20.0
@@ -159,22 +163,35 @@ def resolve_target(raw_input: str) -> tuple[str, str | None]:
 
 
 def _iso(ts: Any) -> str | None:
-    if isinstance(ts, (int, float)) and ts > 0:
+    if isinstance(ts, (int, float)) and 0 < ts < 253402300800:  # before year 10000
         return datetime.fromtimestamp(int(ts), tz=UTC).isoformat()
     return None
+
+
+def _mapping(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _rows(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _nonnegative_int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
 
 
 def _best_video(video: dict[str, Any]) -> dict[str, Any] | None:
     """The highest-resolution H.264 rendition, falling back to play_addr."""
     candidates = [
-        b for b in (video.get("bit_rate") or [])
-        if not b.get("is_h265") and _urls(b.get("play_addr"))
+        b for b in _rows(video.get("bit_rate"))
+        if isinstance(b, dict) and not b.get("is_h265") and _urls(b.get("play_addr"))
     ]
     if candidates:
 
         def sharpness(b: dict[str, Any]) -> tuple[int, int]:
             pa = b.get("play_addr") or {}
-            return min(pa.get("width") or 0, pa.get("height") or 0), b.get("bit_rate") or 0  # short side: portrait-safe
+            short_side = min(_nonnegative_int(pa.get(key)) or 0 for key in ("width", "height"))
+            return short_side, _nonnegative_int(b.get("bit_rate")) or 0
 
         best = max(candidates, key=sharpness)
         addr = best["play_addr"]
@@ -185,8 +202,8 @@ def _best_video(video: dict[str, Any]) -> dict[str, Any] | None:
         return None
     return {
         "urls": urls,
-        "width": addr.get("width") or video.get("width"),
-        "height": addr.get("height") or video.get("height"),
+        "width": _nonnegative_int(addr.get("width")) or _nonnegative_int(video.get("width")),
+        "height": _nonnegative_int(addr.get("height")) or _nonnegative_int(video.get("height")),
         "bytes": addr.get("data_size"),
     }
 
@@ -198,7 +215,7 @@ BR_SPACER_RE = re.compile(r"(?:\n\n)?^<br/>$", re.MULTILINE)
 def _urls(addr: Any) -> list[str]:
     if not isinstance(addr, dict):
         return []
-    return [u for u in (addr.get("url_list") or []) if isinstance(u, str) and u]
+    return [u for u in _rows(addr.get("url_list")) if isinstance(u, str) and u]
 
 
 def _json_field(raw: Any) -> dict[str, Any]:
@@ -216,7 +233,7 @@ def _article(a: dict[str, Any], *, partial: bool = False) -> dict[str, Any] | No
     """An Article's title, body, poster and pictures; None for any other Post."""
     info = a.get("article_info")
     if not isinstance(info, dict):
-        if not partial or a.get("aweme_type") != 163:
+        if not partial or a.get("aweme_type") != ARTICLE_TYPE:
             return None
         info = {}
     markdown = _json_field(info.get("article_content")).get("markdown")
@@ -247,17 +264,21 @@ def parse_post(detail: dict[str, Any], post_id: str) -> dict[str, Any]:
     if not isinstance(a, dict) or not a.get("aweme_id"):
         reason = ((detail.get("filter_detail") or {}).get("filter_reason")) or "Douyin returned no post"
         raise post_unavailable(post_id, str(reason))
-    reason = unavailable_reason(a)
+    reason = unavailable_reason(a, listing=False)
     if reason:
         raise post_unavailable(post_id, reason)
     return post_fields(a, partial=False)
 
 
-def unavailable_reason(a: dict) -> str | None:
-    status = a.get("status") or {}
+def unavailable_reason(a: dict, *, listing: bool = True) -> str | None:
+    status = _mapping(a.get("status"))
     if status.get("is_delete"):
         return "deleted"
-    if any(status.get(k) for k in ("private_status", "is_private", "self_see", "part_see")):
+    if status.get("private_status"):
+        return "private"
+    if not listing:
+        return None
+    if any(status.get(k) for k in ("is_private", "self_see", "part_see")):
         return "private"
     if (
         not a
@@ -276,18 +297,18 @@ def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
     article = _article(a, partial=partial)
     images = [
         {"urls": _urls(img), "width": img.get("width"), "height": img.get("height")}
-        for img in ((article["pictures"] if article else a.get("images")) or [])
+        for img in _rows(article["pictures"] if article else a.get("images"))
         if _urls(img)
     ]
-    video = a.get("video") or {}
+    video = _mapping(a.get("video"))
     duration = a.get("duration") or video.get("duration")
     source = a.get("aweme_type")
     kind = None
     if article:
         kind = "article"
-    elif images or (partial and source == 68):
+    elif images or (partial and source == GALLERY_TYPE):
         kind = "gallery"
-    elif video.get("bit_rate") or duration or (partial and source == 0):
+    elif video.get("bit_rate") or duration or (partial and source == VIDEO_TYPE):
         kind = "video"
     elif not partial:
         # Neither a gallery nor an Article, and no video stream: a kind of Post this tool does not know yet.
@@ -296,14 +317,14 @@ def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
             f"Post {a['aweme_id']} is a kind this tool cannot read yet (aweme_type {a.get('aweme_type')}).",
             "Tell the user this kind of post is not supported, and suggest reporting it with the post's link.",
         )
-    music = a.get("music") or {}
+    music = _mapping(a.get("music"))
     music_urls = _urls(music.get("play_url"))
     if article and not music_urls:
         music_urls = _urls(video.get("play_addr"))  # an Article's "video" is only its background music
     cover = (article and article["poster"]) or _urls(video.get("origin_cover") or video.get("cover"))
-    mix = a.get("mix_info") or {}
-    author = a.get("author") or {}
-    stats = a.get("statistics") or {}
+    mix = _mapping(a.get("mix_info"))
+    author = _mapping(a.get("author"))
+    stats = _mapping(a.get("statistics"))
 
     post_id = str(a["aweme_id"]) if a.get("aweme_id") else None
 
@@ -316,10 +337,10 @@ def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
         "type": kind,
         "title": (article and article["title"]) or text_value(a, "item_title"),
         "desc": text_value(a, "desc"),
-        "hashtags": [t["hashtag_name"] for t in (a.get("text_extra") or []) if isinstance(t, dict) and t.get("hashtag_name")]
+        "hashtags": [t["hashtag_name"] for t in _rows(a.get("text_extra")) if isinstance(t, dict) and t.get("hashtag_name")]
         if not partial or "text_extra" in a
         else None,
-        "ocr_text": text_value(a.get("seo_info") or {}, "ocr_content"),
+        "ocr_text": text_value(_mapping(a.get("seo_info")), "ocr_content"),
         "create_time": _iso(a.get("create_time")),
         "duration_ms": duration if kind == "video" else None,
         "region": text_value(a, "region"),
@@ -347,9 +368,11 @@ def post_fields(a: dict, *, partial: bool) -> dict[str, Any]:
         },
     }
     if partial:
-        missing = [name for name in ("post_id", "author", "create_time", "desc") if post[name] is None]
-        if not stats:
+        missing = [name for name in ("post_id", "author", "create_time", "desc", "title", "hashtags") if post[name] is None]
+        if any(count is None for count in post["stats"].values()):
             missing.append("statistics")
+        if kind == "video" and not duration:
+            missing.append("duration")
         if kind == "video" and not post["media"]["video"]:
             missing.append("video")
         if kind == "gallery" and not images:
@@ -400,15 +423,15 @@ def parse_list(
             continue
         if since is not None:
             created = item.get("create_time")
-            if not isinstance(created, int | float) or created <= 0:
+            if created is None or _iso(created) is None:
                 skipped.append({"post_id": item.get("aweme_id"), "reason": "missing publication time"})
                 continue
             if created < since:
                 continue
         post = post_fields(item, partial=True)
         if my_posts:
-            plays = (item.get("statistics") or {}).get("play_count")
-            post["stats"]["play_count"] = plays if type(plays) is int and plays >= 0 else None
+            plays = _mapping(item.get("statistics")).get("play_count")
+            post["stats"]["play_count"] = _nonnegative_int(plays)
         posts.append(post if full else {k: post[k] for k in (*SUMMARY_FIELDS, "aweme_type", "error") if k in post})
     return {"returned": len(posts), "posts": posts, "has_more": more_after(pages, selection[1]), "skipped": skipped}
 
@@ -789,9 +812,10 @@ async def check_access(page: Any) -> None:
 
 
 def batch_failure(field: str) -> CliError:
+    kind = "Post" if field == "aweme_list" else "comment"
     return CliError(
         "FETCH_FAILED",
-        f"Could not load the next {field} batch.",
+        f"Could not load the next {kind} batch.",
         "Check the network or --proxy and retry once. See references/troubleshooting.md.",
     )
 
@@ -805,13 +829,19 @@ class BatchStream:
         self.responses: asyncio.Queue[Any] = asyncio.Queue()
         self.pages: list[dict] = []
         self.seen: set[tuple] = set()
+        self.ended = False
 
-    def append(self, body: dict) -> None:
+    def capture(self, response: Any) -> None:
+        self.responses.put_nowait(response)
+
+    def append(self, body: dict, *, embedded: bool = False) -> None:
         ids = tuple(str(row.get(self.id_field) or "") for row in body.get(self.field) or [] if isinstance(row, dict))
         key = (body.get("cursor", body.get("max_cursor")), ids)
         if key not in self.seen:
             self.seen.add(key)
             self.pages.append(body)
+            # Embedded comments may underreport has_more. An API end is definitive.
+            self.ended = not embedded and not body["has_more"]
 
     async def receive(self) -> None:
         response = await self.responses.get()
@@ -836,6 +866,9 @@ class BatchStream:
             raise batch_failure(self.field)
         self.append(body)
 
+    def needs_comment_tab(self, last: int, limit: int | None) -> bool:
+        return self.responses.empty() and self.needs_more(last, limit)
+
     def needs_more(self, last: int, limit: int | None) -> bool:
         if not self.pages:
             return True
@@ -843,16 +876,18 @@ class BatchStream:
             return False
         if limit is None:
             return len(self.pages) < last
-        ids = {str(c["cid"]) for p in self.pages for c in p.get("comments") or [] if c.get("cid")}
-        return len(ids) < limit
+        items = selected_items(self.pages, (1, len(self.pages)), self.field, self.id_field)
+        return sum(1 for item in items if item.get(self.id_field)) < limit
 
     async def collect(self, page: Any, last: int, limit: int | None = None) -> list[dict]:
         while True:
             try:
                 async with asyncio.timeout(DETAIL_WAIT_S):
-                    while not self.responses.empty():
+                    while not self.ended and not self.responses.empty():
                         await self.receive()
                     await check_access(page)
+                    if self.ended:
+                        return self.pages
                     if not self.responses.empty():
                         continue
                     if not self.needs_more(last, limit):
@@ -862,7 +897,7 @@ class BatchStream:
                         await page.mouse.move(1100 if self.field == "comments" else 640, 600)
                         if self.responses.empty():
                             await page.mouse.wheel(0, 4000)
-                    while len(self.pages) == before:
+                    while not self.ended and len(self.pages) == before:
                         await self.receive()
             except Exception as exc:  # noqa: BLE001 - classify unreadable or missing browser responses
                 await check_access(page)
@@ -878,7 +913,7 @@ class PostPage:
         self.ctx = ctx
         self.post_id = post_id
         self.details: dict[str, dict[str, Any]] = {}
-        self.comments: dict[str, BatchStream] = {}
+        self.comments: dict[str, BatchStream] = defaultdict(lambda: BatchStream("comments", "cid"))
         self.page: Any = None
 
     async def _on_response(self, resp: Any) -> None:
@@ -890,7 +925,7 @@ class PostPage:
             return
         aweme_id = parse_qs(parsed.query).get("aweme_id", [""])[0]
         if is_comments:
-            self.comments.setdefault(aweme_id, BatchStream("comments", "cid")).responses.put_nowait(resp)
+            self.comments[aweme_id].capture(resp)
             return
         try:
             body = await resp.json()
@@ -952,26 +987,26 @@ class PostPage:
             return None
         first = embedded_comment_page(node)
         if first and self.post_id:
-            self.comments.setdefault(self.post_id, BatchStream("comments", "cid")).append(first)
+            self.comments[self.post_id].append(first, embedded=True)
         return embedded_detail(node)
 
     async def collect_comments(self, limit: int | None, selection: PageRange, count: int | None) -> list[dict]:
         assert self.post_id and self.page
-        stream = self.comments.setdefault(self.post_id, BatchStream("comments", "cid"))
+        stream = self.comments[self.post_id]
         if self.post_id in self.details:
             # A detail response and the embedded first batch can coexist.
             await self._embedded()
-        if not stream.pages and stream.responses.empty() and count == 0:
-            return []
         last = selection[1]
-        if stream.needs_more(last, limit) and stream.responses.empty():
+        if stream.needs_comment_tab(last, limit):
+            if count == 0 and not stream.pages:
+                return []
             # Some layouts start on related Posts. Switch to 评论(N) only when necessary.
             from playwright.async_api import TimeoutError as PlaywrightTimeout
 
             tab = self.page.get_by_text(COMMENT_TAB_RE).first
             with contextlib.suppress(PlaywrightTimeout):
                 await tab.wait_for(state="visible", timeout=COMMENT_TAB_WAIT_MS)
-                if stream.responses.empty():
+                if stream.needs_comment_tab(last, limit):
                     await tab.click(timeout=3000)
         return await stream.collect(self.page, last, limit)
 
@@ -1189,7 +1224,7 @@ async def cmd_list(args: argparse.Namespace) -> dict[str, Any]:
         def capture(response: Any) -> None:
             url = urlparse(response.url)
             if url.hostname == "www.douyin.com" and url.path.rstrip("/") == f"/aweme/v1/web/{endpoint}":
-                batches.responses.put_nowait(response)
+                batches.capture(response)
 
         page.on("response", capture)
         await page.goto(f"{DOUYIN_HOME}user/self?showTab={tab}", wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
@@ -1270,7 +1305,7 @@ def build_parser() -> argparse.ArgumentParser:
         listing.add_argument("--full", action="store_true", help="Include available Media and Article content from the list.")
 
     target_help = "Douyin Share Text, URL, or 19-digit Post ID."
-    p_read = sub.add_parser("read", help="Post metadata plus the first comments.")
+    p_read = sub.add_parser("read", help="Post metadata plus the first native batch of comments.")
     p_read.add_argument("target", help=target_help)
     p_read.add_argument("--comments", type=int, help=f"Count instead of the first native batch (0 to skip, max {MAX_COMMENTS}).")
 

@@ -252,3 +252,37 @@ def test_comments_default_to_one_native_batch_and_do_not_repack_overlapping_page
     second = douyin.parse_comments(pages[:2], "7000000000000000001", selection=(2, 3))
     assert second["returned"] == 10 and second["has_more"] is False
     assert second["comments"][0]["text"] == "评论 5"
+
+
+def test_damaged_list_fields_do_not_drop_the_next_post_or_invent_a_play_count() -> None:
+    video = fixture("detail_video.json")["aweme_detail"]
+    damaged = {
+        **video,
+        "aweme_id": "7000000000000000020",
+        "create_time": 10**20,
+        "statistics": "hidden",
+        "video": {"bit_rate": [None]},
+    }
+    data = douyin.parse_list([{"aweme_list": [damaged, video], "has_more": 0}], my_posts=True, full=True)
+    partial, good = data["posts"]
+    assert partial["post_id"] == "7000000000000000020"
+    assert partial["desc"] == video["desc"]
+    assert partial["create_time"] is None and partial["stats"]["play_count"] is None
+    assert partial["error"]["code"] == "INCOMPLETE_POST"
+    assert good["post_id"] == "7000000000000000001"
+
+
+def test_missing_fields_are_reported_even_when_media_and_some_statistics_are_present() -> None:
+    video = fixture("detail_video.json")["aweme_detail"]
+    del video["statistics"]["share_count"]
+    del video["item_title"]
+    (post,) = douyin.parse_list([{"aweme_list": [video], "has_more": 0}])["posts"]
+    assert post["title"] is None and post["stats"]["share_count"] is None
+    assert post["aweme_type"] == 0 and post["error"]["code"] == "INCOMPLETE_POST"
+
+
+def test_an_invalid_rendition_does_not_break_the_list() -> None:
+    video = fixture("detail_video.json")["aweme_detail"]
+    video["video"]["bit_rate"].append({"play_addr": {"width": "?", "height": 720, "url_list": ["https://cdn.example/unknown"]}})
+    (post,) = douyin.parse_list([{"aweme_list": [video], "has_more": 0}], full=True)["posts"]
+    assert post["media"]["video"]["width"] == 1080

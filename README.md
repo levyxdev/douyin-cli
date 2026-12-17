@@ -10,7 +10,7 @@ Designed for AI coding agents (**Claude Code**, **Codex**, **Antigravity**, and 
 - **Browse your account** with `likes`, `favorites`, `recommendations` (Posts you recommended to others) and `posts`.
 - **Fetch comments** by native page or by count (up to 200) with author, likes, reply count, timestamp, and IP region label.
 - **Download watermark-free media**: the sharpest H.264 video, gallery images, article text as markdown, cover, audio track, and caption text.
-- **Agent-friendly JSON contract**: every command prints `ok` + `data`, or `error.code` + `hint`.
+- **Agent-friendly JSON contract**: each valid invocation prints `ok` + `data`, or `error.code` + `hint`.
 - **Sign in once**: `login` opens a window on a dedicated Chrome profile; your everyday browser is never read.
 - **Zero-install execution**: PEP 723 inline metadata with `uv run`.
 - **Strictly read-only**: no liking, commenting, following, posting, or messaging.
@@ -77,7 +77,7 @@ Each command reads the first batch by default. Douyin chooses the batch size. Us
 Tests run offline against the CLI's JSON output, recorded Douyin responses (`tests/fixtures/`), and a local stand-in for Douyin's CDN:
 
 ```bash
-uv run --no-project --python 3.12 --with pytest --with httpx --with playwright pytest tests
+uv run --no-project --python 3.12 --with pytest --with httpx --with playwright --with tzdata pytest tests
 ```
 
 Lint with the rules pinned in `ruff.toml`:

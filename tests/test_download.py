@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from conftest import load_douyin
@@ -87,7 +88,9 @@ def test_reuse_verified_files_and_protect_changed_or_unrecognized_files(cdn, tmp
     files = download(post, tmp_path)["files"]
     first, second, third = [Path(f["path"]) for f in files]
     record = (tmp_path / ".douyin-downloads.json").read_text()
-    assert cdn not in record and "sha256" in record and '"position": 3' in record
+    assert cdn not in record
+    entry = next(row for row in json.loads(record).values() if row["filename"] == third.name)
+    assert entry["position"] == 3 and len(entry["sha256"]) == 64
     second.write_bytes(b"edited photo")
     third.unlink()
     result = download(post, tmp_path)
@@ -118,3 +121,30 @@ def test_overwrite_waits_for_complete_transfer_and_refuses_damaged_record(cdn, t
         result = download(post, tmp_path)
         assert "damaged" in result["failed"][0]["error"]
         assert record.read_text() == bad and not result["files"]
+
+
+def test_expired_video_returning_html_cannot_replace_a_valid_file(cdn, tmp_path):
+    post = make_post(video_urls=[f"{cdn}/clip"])
+    video = Path(download(post, tmp_path)["files"][0]["path"])
+    result = download(make_post(video_urls=[f"{cdn}/expired"]), tmp_path, overwrite=True)
+    assert result["failed"] and video.read_bytes() == b"video"
+
+
+def test_failed_record_update_rolls_back_new_and_replaced_files(cdn, tmp_path, monkeypatch):
+    import os
+
+    post = make_post(article="first")
+    original = Path(download(post, tmp_path)["files"][0]["path"])
+    replace = os.replace
+
+    def refuse_record(src, dest):
+        if Path(dest).name == ".douyin-downloads.json":
+            raise OSError("disk error")
+        return replace(src, dest)
+
+    monkeypatch.setattr(os, "replace", refuse_record)
+    out = download(make_post(article="second", images=[f"{cdn}/photo"]), tmp_path, overwrite=True)
+    assert len(out["failed"]) == 2
+    assert original.read_text() == "first\n"
+    assert not list(tmp_path.glob("*.webp"))
+    assert download(post, tmp_path)["reused"]

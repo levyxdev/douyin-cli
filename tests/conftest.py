@@ -34,6 +34,7 @@ def no_session_from_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
 # path -> (status, content type, body, declared Content-Length or None for the real length)
 ROUTES: dict[str, tuple[int, str, bytes, int | None]] = {
     "/clip": (200, "video/mp4", b"video", None),
+    "/expired": (200, "text/html", b"expired", None),
     "/gone": (404, "text/plain", b"not found", None),
     "/truncated": (200, "video/mp4", b"only part of a video", 100_000),
     "/photo": (200, "image/webp", b"RIFF....WEBP", None),

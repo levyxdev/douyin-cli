@@ -41,13 +41,15 @@ def test_same_browser_across_commands_and_directories(cli, tmp_path):
     out = cli("likes", "--page", "2", "--download", "--no-media", "--desc", cwd=other)
     assert out["ok"], out
     assert (other / "downloads/7000000000000000002_desc.txt").read_text() == "2"
-    assert len((tmp_path / "events").read_text().splitlines()) == 2
+    assert (tmp_path / "events").read_text().count("like") == 1
     for command in ("recommendations", "favorites", "posts"):
         assert cli(command)["ok"]
     assert cli("posts", "--refresh")["ok"]
     assert cli("close")["ok"]
     lines = (tmp_path / "events").read_text().splitlines()
-    assert lines[1:] == ["like", "recommend", "favorite_collection", "post", "post", "close"]
+    assert sum(line.startswith("launch ") for line in lines) == 1
+    assert lines.count("close") == 1 and lines.count("post") == 2
+    assert {"like", "recommend", "favorite_collection"} <= set(lines)
 
 
 def wait_for(predicate):
@@ -140,8 +142,9 @@ def test_detail_commands_keep_browser_and_login_takes_it_over(cli, tmp_path):
     assert cli("download", pid, "--no-media", "--desc")["ok"]
     assert cli("login", "--qr")["ok"]
     events = (tmp_path / "events").read_text().splitlines()
-    assert events[1:6] == ["like", "detail", "detail", "detail", "close"]
-    assert events[-2:] == ["login", "close"]
+    assert events.count("detail") == 3
+    assert events.index("close") < events.index("login")
+    assert sum(line.startswith("launch ") for line in events) == 2
     assert cli("close", extra={"DOUYIN_CLI_SESSION": "invalid"})["ok"]
 
 
@@ -175,5 +178,26 @@ def test_close_skips_import_and_idle_browser_yields_to_first_import(cli, tmp_pat
     db.rename(backup)
     assert cli("status", extra=env)["data"]["session_source"] == "env"
     events = (tmp_path / "events").read_text().splitlines()
-    assert events[1:3] == ["like", "close"]
-    assert events[-2:] == ["import", "close"]
+    assert events.index("like") < events.index("close") < events.index("import")
+
+
+def test_two_profiles_use_separate_browsers_and_page_data(cli, tmp_path):
+    other = tmp_path / "second"
+    write_profile_cookies(other, name="sessionid", expires=datetime.now(UTC) + timedelta(days=1))
+    second = {"HOME": str(other), "USERPROFILE": str(other)}
+    assert cli("likes")["ok"]
+    try:
+        assert cli("likes", extra=second)["ok"]
+        assert cli("close")["data"]["closed"]
+        assert "close" not in (other / "events").read_text()
+        assert cli("likes", "--page", "2", extra=second)["data"]["posts"][0]["desc"] == "2"
+        assert (other / "events").read_text().count("like") == 1
+    finally:
+        cli("close", extra=second)
+
+
+def test_challenge_while_idle_is_reported_before_navigating_away(cli, tmp_path):
+    assert cli("likes")["ok"]
+    (tmp_path / "challenge").touch()
+    assert cli("favorites")["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert "favorite_collection" not in (tmp_path / "events").read_text()

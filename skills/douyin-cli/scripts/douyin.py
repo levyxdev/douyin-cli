@@ -265,12 +265,14 @@ def _json_field(raw: Any) -> dict[str, Any]:
 def _article(a: dict[str, Any], *, partial: bool = False) -> dict[str, Any] | None:
     """An Article's title, body, poster and pictures; None for any other Post."""
     info = a.get("article_info")
+    if a.get("aweme_type") in (VIDEO_TYPE, GALLERY_TYPE):
+        return None
     if not isinstance(info, dict):
         if not partial or a.get("aweme_type") != ARTICLE_TYPE:
             return None
         info = {}
     markdown = _json_field(info.get("article_content")).get("markdown")
-    if not partial and not isinstance(markdown, str) and a.get("aweme_type") != ARTICLE_TYPE:
+    if not isinstance(markdown, str) and a.get("aweme_type") != ARTICLE_TYPE:
         return None
     page_extras = _json_field(info.get("fe_data"))
     return {
@@ -339,7 +341,7 @@ def post_fields(a: dict, *, partial: bool, for_download: bool = False) -> dict[s
     kind = None
     if article:
         kind = "article"
-    elif images or ((partial or for_download) and source == GALLERY_TYPE):
+    elif (images and source != VIDEO_TYPE) or ((partial or for_download) and source == GALLERY_TYPE):
         kind = "gallery"
     elif video.get("bit_rate") or duration or ((partial or for_download) and source == VIDEO_TYPE):
         kind = "video"
@@ -350,6 +352,8 @@ def post_fields(a: dict, *, partial: bool, for_download: bool = False) -> dict[s
             f"Post {a['aweme_id']} is a kind this tool cannot read yet (aweme_type {a.get('aweme_type')}).",
             "Tell the user this kind of post is not supported, and suggest reporting it with the post's link.",
         )
+    if kind == "video":
+        images = []
     music = _mapping(a.get("music"))
     music_urls = _urls(music.get("play_url"))
     if article and not music_urls:
@@ -916,6 +920,14 @@ async def check_access(page: Any) -> None:
         raise not_signed_in()
 
 
+def check_response_access(body: dict) -> None:
+    message = str(body.get("status_msg") or "")
+    if "登录" in message or "login" in message.lower():
+        raise not_signed_in()
+    if "验证" in message or body.get("verify_center_decision_conf"):
+        raise verification_required()
+
+
 class BatchStream:
     """Queue responses at header arrival so asynchronous body reads keep the browser's order."""
 
@@ -928,6 +940,7 @@ class BatchStream:
         self.pages: list[dict] = []
         self.seen: set[tuple] = set()
         self.ended = False
+        self.unreadable = False
 
     def capture(self, response: Any) -> None:
         if not self.ended:
@@ -963,11 +976,7 @@ class BatchStream:
         body = await response.json()
         if not isinstance(body, dict):
             raise self.failure()
-        message = str(body.get("status_msg") or "")
-        if "登录" in message or "login" in message.lower():
-            raise not_signed_in()
-        if "验证" in message or body.get("verify_center_decision_conf"):
-            raise verification_required()
+        check_response_access(body)
         if (
             body.get("status_code", 0) != 0
             or body.get("has_more") not in (0, 1)
@@ -975,7 +984,8 @@ class BatchStream:
             or not isinstance(body[self.field], list | None)
         ):
             raise self.failure()
-        self.append(body)
+        if not self.unreadable:
+            self.append(body)
 
     def needs_comment_tab(self, last: int, limit: int | None) -> bool:
         return self.responses.empty() and self.needs_more(last, limit)
@@ -990,21 +1000,36 @@ class BatchStream:
         items = selected_items(self.pages, (1, len(self.pages)), self.field, self.id_field)
         return sum(1 for item in items if item.get(self.id_field)) < limit
 
+    async def check_prefetch(self, page: Any) -> None:
+        # Never defer a challenge behind the requested page boundary. Other failures
+        # matter only when the user asks for the missing batch.
+        while not self.ended and not self.responses.empty():
+            try:
+                async with asyncio.timeout(DETAIL_WAIT_S):
+                    await self.receive(page)
+            except CliError as exc:
+                if exc.code in {"NOT_SIGNED_IN", "VERIFICATION_REQUIRED"}:
+                    raise
+                self.unreadable = True
+            except Exception:  # noqa: BLE001 - a prefetched body can be truncated or evicted
+                self.unreadable = True
+
     async def collect(self, page: Any, last: int, limit: int | None = None) -> list[dict]:
         while True:
             try:
                 async with asyncio.timeout(DETAIL_WAIT_S):
-                    while not self.ended and not self.responses.empty():
-                        if self.field == "aweme_list" and len(self.pages) >= last:
-                            break
-                        await self.receive(page)
+                    if self.field == "aweme_list":
+                        await self.check_prefetch(page)
+                    else:
+                        while not self.ended and not self.responses.empty():
+                            await self.receive(page)
                     await check_access(page)
-                    if self.ended or (self.field == "aweme_list" and len(self.pages) >= last):
+                    if self.ended or not self.needs_more(last, limit):
                         return self.pages
+                    if self.unreadable:
+                        raise self.failure()
                     if not self.responses.empty():
                         continue
-                    if not self.needs_more(last, limit):
-                        return self.pages
                     before = len(self.pages)
                     if before:
                         if self.headed:
@@ -1080,13 +1105,12 @@ class PostPage:
     async def _on_response(self, resp: Any) -> None:
         parsed = urlparse(resp.url)
         path = parsed.path
-        is_detail = "/aweme/detail" in path
-        is_comments = "/comment/list" in path and "reply" not in path
-        if not (is_detail or is_comments):
-            return
         aweme_id = parse_qs(parsed.query).get("aweme_id", [""])[0]
-        if is_comments:
+        if "/comment/list" in path:
             self.comments[aweme_id].capture(resp)
+            return
+        if resp.status == 401:
+            self.details[aweme_id] = {"status_msg": "login"}
             return
         try:
             body = await resp.json()
@@ -1114,7 +1138,9 @@ class PostPage:
             await check_access(self.page)
             self.post_id = self.post_id or post_id_from_url(self.page.url)
             if self.post_id and self.post_id in self.details:
-                return self.details[self.post_id]
+                detail = self.details[self.post_id]
+                check_response_access(detail)
+                return detail
             if self.post_id and loop.time() > start + EMBED_AFTER_S:
                 embedded = await self._embedded()
                 if embedded:
@@ -1227,6 +1253,8 @@ Fallback = Callable[[str], Awaitable[tuple[int, str, bytes]]]
 
 def _ext_for_content_type(content_type: str | None, default_ext: str) -> str:
     mime = (content_type or "").split(";")[0].strip().lower()
+    if mime.startswith("text/") or mime in {"application/json", "application/xml"}:
+        raise ValueError("unexpected response type " + mime)
     return CONTENT_TYPE_EXTS.get(mime, default_ext)
 
 
@@ -1239,9 +1267,16 @@ class MediaFile(NamedTuple):
     text: str | None = None
 
 
-def requested_files(post: dict, media: bool, cover: bool, music: bool, desc: bool) -> Iterator[MediaFile]:
+class FileSelection(NamedTuple):
+    media: bool = True
+    cover: bool = False
+    music: bool = False
+    desc: bool = False
+
+
+def requested_files(post: dict, selection: FileSelection) -> Iterator[MediaFile]:
     pid, sources = post["post_id"], post["media"]
-    if media:
+    if selection.media:
         article = post.get("article")
         if article:
             body = article.get("markdown")
@@ -1250,14 +1285,14 @@ def requested_files(post: dict, media: bool, cover: bool, music: bool, desc: boo
             yield MediaFile("image", f"{pid}_{n:02d}", ".jpg", image["urls"], n)
         if not article and not sources["images"]:
             if post.get("type") == "gallery":
-                yield MediaFile("image", f"{pid}_01", ".jpg", [], 1)
+                yield MediaFile("image", f"{pid}_images", "", [])
             else:
                 yield MediaFile("video", pid, ".mp4", (sources["video"] or {}).get("urls", []))
-    if cover:
+    if selection.cover:
         yield MediaFile("cover", f"{pid}_cover", ".jpg", sources["cover"])
-    if music:
+    if selection.music:
         yield MediaFile("music", f"{pid}_music", ".mp3", (sources["music"] or {}).get("urls", []))
-    if desc:
+    if selection.desc:
         caption = post.get("desc")
         yield MediaFile("desc", f"{pid}_desc", ".txt", [], text=caption if isinstance(caption, str) else None)
 
@@ -1265,6 +1300,14 @@ def requested_files(post: dict, media: bool, cover: bool, music: bool, desc: boo
 def checksum(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write_json(path: Path, value: Any) -> None:
+    """Publish a complete, private JSON file atomically in its destination directory."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as f:
+        f.write(json.dumps(value, ensure_ascii=False).encode())
+        f.close()
+        Path(f.name).replace(path)
 
 
 class DownloadDirectory:
@@ -1319,20 +1362,37 @@ class DownloadDirectory:
 
     def publish(self, item: MediaFile, part: Path, extension: str) -> Path:
         dest = self.path / (item.stem + extension)
-        digest = checksum(part)
         assert self.entries is not None
-        if self.overwrite:
-            part.replace(dest)
-        else:
-            os.link(part, dest)  # fail atomically if another file appeared during the transfer
-        self.entries[item.stem] = {
+        row = {
             "post_id": item.stem.split("_")[0], "kind": item.kind, "position": item.position,
-            "filename": dest.name, "bytes": dest.stat().st_size, "sha256": digest,
+            "filename": dest.name, "bytes": part.stat().st_size, "sha256": checksum(part),
         }
-        with tempfile.NamedTemporaryFile(dir=self.path, delete_on_close=False) as f:
-            f.write(json.dumps(self.entries, ensure_ascii=False).encode())
-            f.close()
-            Path(f.name).replace(self.record)
+        # Keep the old inode until the new record commits. Both operations are
+        # synchronous so another transfer cannot publish against a stale record.
+        backup = None
+        if self.overwrite and dest.exists():
+            backup = part.with_suffix(".previous")
+            if not dest.is_file() or dest.is_symlink():
+                raise ValueError("not a regular file")
+            os.link(dest, backup)
+        try:
+            if self.overwrite:
+                part.replace(dest)
+            else:
+                os.link(part, dest)  # fail atomically if another file appeared during the transfer
+            try:
+                write_json(self.record, {**self.entries, item.stem: row})
+            except OSError:
+                if backup:
+                    original, backup = backup, None
+                    original.replace(dest)
+                else:
+                    dest.unlink()
+                raise
+            self.entries[item.stem] = row
+        finally:
+            if backup:
+                backup.unlink(missing_ok=True)
         return dest
 
 
@@ -1353,7 +1413,7 @@ async def transfer(item: MediaFile, part: Path, client: httpx.AsyncClient, fallb
                 if part.stat().st_size:
                     return _ext_for_content_type(response.headers.get("content-type"), item.extension)
                 error = "empty response"
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
             error = type(exc).__name__
     if fallback and item.urls:
         try:
@@ -1373,28 +1433,35 @@ async def save_posts(
     posts: list[tuple[dict, dict]],
     out_dir: Path,
     *,
-    save_media: bool = True,
-    save_cover: bool = False,
-    save_music: bool = False,
-    save_desc: bool = False,
+    selection: FileSelection,
     overwrite: bool = False,
     proxy: str | None = None,
     fallback: Fallback | None = None,
     page: Any = None,
+    stream: BatchStream | None = None,
 ) -> None:
     if not posts:
         return
+
+    async def guard() -> None:
+        if page:
+            await check_access(page)
+        if stream:
+            await stream.check_prefetch(page)
+
     directory = DownloadDirectory(out_dir, overwrite)
 
     jobs = []
     for post, saved in posts:
         if not POST_ID_RE.fullmatch(post["post_id"]):
             raise post_unavailable(post["post_id"], "invalid Post ID")
-        for item in requested_files(post, save_media, save_cover, save_music, save_desc):
+        for item in requested_files(post, selection):
             jobs.append((saved, item))
 
     async def save(item: MediaFile) -> tuple[str, dict]:
         try:
+            if item.kind == "image" and item.position is None:
+                raise ValueError("missing gallery picture list")
             dest = directory.existing(item)
             group = "reused" if dest else "files"
             if not dest:
@@ -1411,15 +1478,13 @@ async def save_posts(
         finished = 0
         try:
             for group in batched(jobs, 3):
-                if page:
-                    await check_access(page)
+                await guard()
                 tasks = [asyncio.create_task(save(item)) for _, item in group]
                 try:
                     pending = set(tasks)
                     while pending:
                         _, pending = await asyncio.wait(pending, timeout=0.4)
-                        if page:
-                            await check_access(page)
+                        await guard()
                 finally:
                     for task in tasks:
                         if not task.done():
@@ -1443,7 +1508,11 @@ async def save_posts(
             raise
 
 
-async def download_media(post: dict, out_dir: Path, **options: Any) -> dict:
+async def download_media(
+    post: dict, out_dir: Path, *, save_media: bool = True, save_cover: bool = False,
+    save_music: bool = False, save_desc: bool = False, **options: Any,
+) -> dict:
+    options.setdefault("selection", FileSelection(save_media, save_cover, save_music, save_desc))
     saved = {"output_dir": str(out_dir.resolve()), "files": [], "reused": [], "failed": []}
     try:
         await save_posts([(post, saved)], out_dir, **options)
@@ -1782,8 +1851,9 @@ def require_session() -> None:
 
 def download_arguments(args: argparse.Namespace, ctx: Any) -> dict[str, Any]:
     return dict(
-        out_dir=Path(args.out).expanduser(), save_media=not args.no_media, save_cover=args.cover,
-        save_music=args.music, save_desc=args.desc, overwrite=args.overwrite, proxy=args.proxy,
+        out_dir=Path(args.out).expanduser(),
+        selection=FileSelection(media=not args.no_media, cover=args.cover, music=args.music, desc=args.desc),
+        overwrite=args.overwrite, proxy=args.proxy,
         fallback=browser_fallback(ctx), page=ctx.pages[0],
     )
 
@@ -1792,6 +1862,7 @@ async def download_selection(args: argparse.Namespace, ctx: Any, stream: BatchSt
     results: list[dict] = []
     summary = dict.fromkeys(("complete", "partial", "failed", "skipped", "new", "reused"), 0)
     missing = dict.fromkeys(args.only or [])
+
     def select(item: dict, pending: list) -> None:
         pid = str(item.get("aweme_id") or "")
         if args.only and pid not in missing:
@@ -1816,6 +1887,7 @@ async def download_selection(args: argparse.Namespace, ctx: Any, stream: BatchSt
             result.update(type=post["type"], download={})
             pending.append((post, result["download"]))
         results.append(result)
+
     stopped = None
     try:
         for number in range(args.page[0], args.page[1] + 1):
@@ -1823,7 +1895,7 @@ async def download_selection(args: argparse.Namespace, ctx: Any, stream: BatchSt
             pending = []
             for item in selected_items(pages, (number, number), "aweme_list", "aweme_id"):
                 select(item, pending)
-            await save_posts(pending, **download_arguments(args, ctx))
+            await save_posts(pending, stream=stream, **download_arguments(args, ctx))
             if number >= len(pages) and stream.ended:
                 break
     except CliError as exc:
@@ -1877,16 +1949,20 @@ class ProfileBrowser:
         options = (args.headed, args.proxy)
         if self.ctx and (options != self.options or not self.ctx.pages or self.token != await _session_token(self.ctx)):
             await self.close()
-        if not self.ctx:
+        reusing = self.ctx is not None
+        if not reusing:
             self.ctx = await self.stack.enter_async_context(profile_context(headless=not args.headed, proxy=args.proxy))
             self.token = await _session_token(self.ctx)
             self.options = options
-        if args.command not in ACCOUNT_TABS:
-            self.forget()
         try:
-            if self.challenge_until and self.ctx.pages:
-                await check_access(self.ctx.pages[0])
+            if reusing:
+                page = self.ctx.pages[0]
+                await check_access(page)
+                if self.listing and self.listing.matches(page, self.listing.command):
+                    await self.listing.batches.check_prefetch(page)
                 self.challenge_until = None
+            if args.command not in ACCOUNT_TABS:
+                self.forget()
             if args.headed:
                 await asyncio.sleep(0.25)
             return await COMMANDS[args.command](args, self)
@@ -1917,6 +1993,9 @@ class AccountPage:
         self.batches = BatchStream("aweme_list", "aweme_id", endpoint, headed=headed)
         self.traffic = PageTraffic(page, {f"/aweme/v1/web/{endpoint}"}, self.batches.capture)
 
+    def matches(self, page: Any, command: str) -> bool:
+        return self.command == command and self.page == page and self.url == page.url and self.traffic.navigations == 1
+
     def detach(self) -> None:
         self.traffic.detach()
 
@@ -1925,10 +2004,7 @@ async def cmd_list(args: argparse.Namespace, browser: ProfileBrowser) -> dict[st
     ctx = browser.ctx
     page = ctx.pages[0] if ctx.pages else await ctx.new_page()
     current = browser.listing
-    if (
-        not current or args.refresh or current.command != args.command or current.page != page
-        or current.url != page.url or current.traffic.navigations != 1
-    ):
+    if args.refresh or not current or not current.matches(page, args.command):
         browser.forget()
         browser.listing = current = AccountPage(page, args.command, headed=args.headed)
         await page.goto(current.url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
@@ -2170,10 +2246,7 @@ def start_owner() -> None:
             directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="douyin-", dir="/tmp"))
             address = f"{directory}/socket"
         listener = stack.enter_context(Listener(address, authkey=key))
-        with tempfile.NamedTemporaryFile(dir=OWNER.parent, delete_on_close=False) as f:
-            f.write(json.dumps([address, key.hex()]).encode())
-            f.close()
-            Path(f.name).replace(OWNER)
+        write_json(OWNER, [address, key.hex()])
         try:
             asyncio.run(serve(listener))
         finally:

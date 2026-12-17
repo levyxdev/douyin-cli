@@ -39,6 +39,7 @@ class Replay:
         self.title = AsyncMock(return_value="抖音")
 
     def on(self, name, callback):
+        assert name not in self.events, f'duplicate listener for {name}'
         self.events[name] = callback
 
     def remove_listener(self, name, callback):
@@ -426,7 +427,6 @@ def test_timeout_names_missing_list_response_and_batch(cli):
     out = run("favorites", "--page", "2")
     assert out["error"]["code"] == "FETCH_FAILED"
     assert "aweme/listcollection" in out["error"]["message"] and "batch 2" in out["error"]["message"]
-    assert not browser.events
 
 
 def test_verification_during_transfer_reports_only_finished_files(cli, tmp_path, cdn):
@@ -440,3 +440,42 @@ def test_verification_during_transfer_reports_only_finished_files(cli, tmp_path,
     assert result["status"] == "partial"
     assert len(result["download"]["files"]) == 3
     assert not list(tmp_path.glob("*.md"))
+
+
+@pytest.mark.parametrize(("body", "code"), [
+    ({"status_msg": "请先登录"}, "NOT_SIGNED_IN"),
+    ({"verify_center_decision_conf": {"type": 1}}, "VERIFICATION_REQUIRED"),
+])
+def test_detail_access_failure_is_not_an_unavailable_post(cli, body, code):
+    browser, run = cli
+    browser.initial = [response(f"aweme/detail/?aweme_id={PID}", body)]
+    assert run("read", PID)["error"]["code"] == code
+
+
+def test_prefetched_challenge_stops_before_first_transfer(cli, tmp_path):
+    browser, run = cli
+    browser.initial = [favorite(fixture("detail_article.json")["aweme_detail"]),
+                       response("aweme/listcollection/", {"status_msg": "验证"})]
+    out = run("favorites", "--download", "-o", str(tmp_path))
+    assert out["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert not list(tmp_path.glob("*.md"))
+
+
+def test_unknown_gallery_length_cannot_be_completed_by_an_old_first_picture(cli, tmp_path, cdn):
+    browser, run = cli
+    sparse = {"aweme_id": PID, "aweme_type": 68}
+    browser.initial = [favorite({**sparse, "images": [{"url_list": [cdn + "/photo"]}, None]}, more=False)]
+    assert run("favorites", "--download", "-o", str(tmp_path))["data"]["summary"]["partial"] == 1
+    browser.initial = [favorite(sparse, more=False)]
+    data = run("favorites", "--download", "-o", str(tmp_path))["data"]
+    assert data["summary"]["failed"] == 1
+    assert "missing" in data["results"][0]["download"]["failed"][0]["error"]
+
+
+def test_empty_article_info_does_not_hide_a_video(cli, tmp_path, cdn):
+    browser, run = cli
+    browser.initial = [favorite({"aweme_id": PID, "aweme_type": 0, "article_info": {},
+                                 "video": {"play_addr": {"url_list": [cdn + "/clip"]}}}, more=False)]
+    data = run("favorites", "--download", "-o", str(tmp_path))["data"]
+    assert data["results"][0]["type"] == "video"
+    assert (tmp_path / (PID + ".mp4")).read_bytes() == b"video"

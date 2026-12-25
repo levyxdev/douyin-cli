@@ -78,6 +78,16 @@ Account lists, `read`, `comments` and downloads share the Profile browser. Subse
 
 The browser closes two minutes after the last command finishes. `close` releases an idle browser sooner and retains the Session. Login can also take over an idle Profile. Wait for active commands, including file transfers, to finish before starting another one. If a command is interrupted, inspect the results before running a new command. The CLI never replays it automatically.
 
+## Pace and limits
+
+Commands wait where needed to leave 2 seconds between page opens and 1 second between scrolls for another batch. This holds across commands and agent sessions.
+
+- One command loads at most 50 new batches (`TOO_MANY_PAGES`). Batches already loaded are free: after `likes --page 1-50`, `likes --page 51-100` continues while the browser is open. Comments start from the first batch every time.
+- The Profile has 1,000 page and batch loads in any 24 hours (`BUDGET_REACHED`). `posts` never counts. A command that has started can finish over the limit.
+- After `VERIFICATION_REQUIRED`, reads are refused for 30 minutes or until the user [resolves it](login.md#sign-in-or-resolve-verification).
+
+`status` shows `usage` (`loads_24h`, `limit`, and `resets_at` once the limit is reached) and `reads_paused_until`, all without contacting Douyin.
+
 ## `read`: metadata + comments
 
 ```bash

@@ -14,6 +14,8 @@ On `VERIFICATION_REQUIRED`, stop and report the challenge. Follow the [Verificat
 
 If a read returns `VERIFICATION_REQUIRED` with a window already visible, ask the user to complete the challenge there. The CLI leaves that window available for up to 15 minutes. Automation has stopped. Wait for the user and issue a new command to resume. A headless read releases the Profile on Verification.
 
+Until the user completes the challenge in that window or finishes `login`, further reads return `VERIFICATION_REQUIRED` without opening Douyin. The pause ends by itself after 30 minutes (`reads_paused_until` in `status`).
+
 On a desktop, tell the user that `login` opens a window. Run it in their terminal when they request sign-in or agree to complete a challenge. If the terminal is unavailable, give them the command and wait for them to finish.
 
 ```bash
@@ -89,7 +91,7 @@ When the variable's Session no longer works (expired, revoked, or unreadable), c
 `status` reads only the names and expiry dates of the Profile's cookies, never their values, and does not contact Douyin:
 
 ```json
-{"ok": true, "command": "status", "data": {"chrome": "/Applications/Google Chrome.app/...", "profile_exists": true, "signed_in": true, "expires": "2027-02-05T17:10:00+00:00", "session_source": "profile"}}
+{"ok": true, "command": "status", "data": {"chrome": "/Applications/Google Chrome.app/...", "profile_exists": true, "signed_in": true, "expires": "2027-02-05T17:10:00+00:00", "session_source": "profile", "usage": {"loads_24h": 12, "limit": 1000, "resets_at": null}, "reads_paused_until": null}}
 ```
 
 `session_source` is `"profile"` for a Session from a Login on this Profile, `"env"` for one imported from `DOUYIN_CLI_SESSION`, and `null` when signed out. An import starts Chrome briefly, still without contacting Douyin.

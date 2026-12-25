@@ -71,6 +71,8 @@ def replay_cli(monkeypatch, tmp_path, capsys):
     browser = Replay()
     monkeypatch.setattr(BrowserType, "launch_persistent_context", AsyncMock(return_value=browser))
     douyin = load_douyin()
+    monkeypatch.setattr(douyin, "PAGE_GAP_S", 0)
+    monkeypatch.setattr(douyin, "BATCH_GAP_S", 0)
 
     def run(*args):
         monkeypatch.setattr(sys, "argv", ["douyin.py", *args])
@@ -78,6 +80,7 @@ def replay_cli(monkeypatch, tmp_path, capsys):
             douyin.main(persistent=False)
         return json.loads(capsys.readouterr().out)
 
+    run.douyin = douyin
     return browser, run
 
 

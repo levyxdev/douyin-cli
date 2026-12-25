@@ -54,6 +54,10 @@ The public **Posts** published by the **Signed-in User**.
 The group of entries Douyin returns together when a list of **Posts**, **Comments** or **Favorites Folders** loads or advances. Douyin determines the size and order of each group.
 _Avoid_: fixed-size page
 
+**Load**:
+One opening of a Douyin page, or one scroll for a further **Native Batch**. A batch Douyin had already sent is not another Load.
+_Avoid_: request (a page makes many), read (a command)
+
 **Download Selection**:
 The public **Posts** chosen for download from one or more **Native Batches** of an account list. A selection can include all eligible **Posts** in those batches or just the ones identified by specific **Post IDs**.
 

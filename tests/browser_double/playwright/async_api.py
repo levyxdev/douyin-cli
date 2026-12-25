@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,9 @@ from unittest.mock import AsyncMock
 home = Path.home()
 PID = "7000000000000000001"
 FOLDERS = ["7100000000000000001", "7100000000000000002"]
+
+if hasattr(sys.modules["__main__"], "PAGE_GAP_S"):  # tests/test_pace.py covers the gaps; elsewhere they only cost time
+    sys.modules["__main__"].PAGE_GAP_S = sys.modules["__main__"].BATCH_GAP_S = 0
 
 
 def log(line):

@@ -50,6 +50,8 @@ uv run <skill-dir>/scripts/douyin.py download "<douyin-url-or-share-text>" -o ./
 
 `recommendations` reads Posts the user recommended to others (喜欢 → 推荐). Lists and comments default to the first native batch. Check each Post's `error` and the list's `skipped` entries. Use a separate `read` or `download` only when the task needs it.
 
+Read only what the task needs and reuse results you already have. Before looping over a long list of Post IDs, check whether a list with `--full` or `--download` already covers them. The CLI spaces out reads by itself, so add no delays of your own.
+
 Run commands one at a time. The Profile browser closes after two idle minutes. Use `close` to release it sooner and `--refresh` on a list to discard prefetched results. Only use `--download` for a requested Download Selection. If specific IDs are missing, report them and keep the selection unchanged. Use `--overwrite` only when the user wants existing files replaced.
 
 Report new `files`, verified `reused` files and each failure from `data.download` for a single Post. For a batch, check `data.summary`, `data.results` and `data.missing_ids`. Report partial results even on a sign-in or Verification error.
@@ -68,6 +70,8 @@ Report new `files`, verified `reused` files and each failure from `data.download
 Invalid arguments print usage on stderr and exit with status 2. Each valid invocation prints `{"ok": true, "data": ...}` or `{"ok": false, "error": {"code", "message", "hint"}}`. On `ok: false`, act on `error.code`:
 
 - `NOT_SIGNED_IN` / `VERIFICATION_REQUIRED` -> follow the [login steps for the reported code](references/login.md#sign-in-or-resolve-verification).
+- `BUDGET_REACHED` -> stop and tell the user when reads resume (`status` shows it under `usage`). Never work around the limit or edit its record. `posts` still works.
+- `TOO_MANY_PAGES` -> request at most 50 new batches per command.
 - `NO_DISPLAY` -> `login` has no screen for its window here: [sign in with `login --qr`](references/login.md#sign-in-with-no-screen-login---qr).
 - `PROFILE_BUSY` -> another command or the login window holds the Profile; wait for it, then retry.
 - `POST_UNAVAILABLE` -> tell the user the post is private, deleted, or restricted.

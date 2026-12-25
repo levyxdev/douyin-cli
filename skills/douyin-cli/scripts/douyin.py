@@ -78,6 +78,14 @@ FACE_CODE_WAIT_S = 20
 QR_STALE_AFTER_S = 20  # an expired code the page has not replaced by then gets a reload
 QR_VERIFY_ERROR = 2046  # check_qrconnect: scanned, but Douyin wants 身份验证 before it signs in
 XVFB_START_S = 10.0
+# Douyin publishes no thresholds: these are guesses at a relaxed pace, not known safe values (docs/adr/0006).
+USAGE = PROFILE_DIR.parent / "usage.json"  # beside the Profile, so every command and agent session shares it
+PAGE_GAP_S = 2.0
+BATCH_GAP_S = 1.0
+MAX_NEW_BATCHES = 50
+DAY_S = 86_400
+DAILY_LOADS = 1000
+CHALLENGE_PAUSE_S = 1800
 SCREEN = (1280, 900)  # the browser's viewport, and the virtual screen it sits on
 
 
@@ -134,6 +142,73 @@ def verification_required() -> CliError:
         "Stop retrying. Run `login` in the user's own terminal; the user completes the verification in the window, "
         "closes it, then retry once. See references/login.md.",
     )
+
+
+# --------------------------------------------------------------------------- pace
+
+
+def read_usage() -> dict[str, Any]:
+    """Loads in the last 24 hours, the latest Load, and when Douyin last asked for Verification."""
+    now = time.time()
+    try:
+        raw = json.loads(USAGE.read_bytes())
+        challenged_at = raw["challenged_at"]
+        return {
+            "loads": [float(at) for at in raw["loads"] if now - DAY_S < at <= now],
+            "last": min(float(raw["last"]), now),
+            "challenged_at": None if challenged_at is None else float(challenged_at),
+        }
+    except (OSError, ValueError, TypeError, KeyError):  # missing or damaged: start counting again
+        return {"loads": [], "last": 0.0, "challenged_at": None}
+
+
+def save_usage(**changes: Any) -> None:
+    write_json(USAGE, {**read_usage(), **changes})
+
+
+async def wait_turn(gap: float) -> None:
+    delay = read_usage()["last"] + gap - time.time()
+    if delay > 0:
+        await asyncio.sleep(delay)
+
+
+def record_load(*, counted: bool = True) -> None:
+    now = time.time()
+    save_usage(last=now, **({"loads": [*read_usage()["loads"], now]} if counted else {}))
+
+
+def iso_time(at: float) -> str:
+    return datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds")
+
+
+def budget_resets_at(loads: list[float]) -> str | None:
+    """When the next Load is allowed, or None if one is allowed now."""
+    return iso_time(loads[-DAILY_LOADS] + DAY_S) if len(loads) >= DAILY_LOADS else None
+
+
+def check_budget() -> None:
+    """Checked before a command's first Load, so a command that has started can finish."""
+    if resets_at := budget_resets_at(read_usage()["loads"]):
+        raise CliError(
+            "BUDGET_REACHED",
+            f"douyin-cli has reached its limit of {DAILY_LOADS} page and batch loads in 24 hours. Reads resume at {resets_at}.",
+            "Stop and tell the user when reads resume. `posts` still works. Never work around the limit.",
+        )
+
+
+def check_new_batches(count: int) -> None:
+    if count > MAX_NEW_BATCHES:
+        raise CliError(
+            "TOO_MANY_PAGES",
+            f"This --page needs {count} new batches; one command loads at most {MAX_NEW_BATCHES}.",
+            "Request fewer pages. An account list can continue from the pages it has already loaded: run the earlier range "
+            "first, then the next one before the browser closes.",
+        )
+
+
+def reads_paused_until() -> str | None:
+    at = read_usage()["challenged_at"]
+    return iso_time(at + CHALLENGE_PAUSE_S) if at is not None and 0 <= time.time() - at < CHALLENGE_PAUSE_S else None
 
 
 # --------------------------------------------------------------------------- input
@@ -1068,12 +1143,14 @@ class BatchStream:
                         continue
                     before = len(self.pages)
                     if before:
+                        await wait_turn(BATCH_GAP_S)
                         if self.headed:
                             await asyncio.sleep(0.25)
-                            if not self.responses.empty():
-                                continue
+                        if any(not stream.responses.empty() for stream in (self, *self.page_streams)):
+                            continue
                         await page.mouse.move(1100 if self.field == "comments" else 640, 600)
                         if self.responses.empty():
+                            record_load(counted=self.endpoint != ACCOUNT_TABS["posts"][1])
                             await page.mouse.wheel(0, 4000)
                     while not self.ended and len(self.pages) == before:
                         await self.receive(page)
@@ -1169,6 +1246,9 @@ class PostPage:
 
     async def open(self, url: str) -> dict[str, Any]:
         """Navigate and return the Post's aweme/detail response."""
+        check_budget()
+        await wait_turn(PAGE_GAP_S)
+        record_load()
         self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
         self.traffic = PageTraffic(self.page, {"/aweme/v1/web/aweme/detail", "/aweme/v1/web/comment/list"}, self._on_response)
         try:
@@ -1816,6 +1896,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         pw_version = version("playwright")
     except Exception:  # noqa: BLE001
         pw_version = None
+    loads = read_usage()["loads"]
     return {
         "python_version": sys.version.split()[0],
         "playwright_version": pw_version,
@@ -1824,6 +1905,8 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         "profile_exists": PROFILE_DIR.is_dir(),
         **session_state(),
         "session_source": session_source(),
+        "usage": {"loads_24h": len(loads), "limit": DAILY_LOADS, "resets_at": budget_resets_at(loads)},
+        "reads_paused_until": reads_paused_until(),
     }
 
 
@@ -1859,6 +1942,8 @@ async def cmd_login(args: argparse.Namespace) -> dict[str, Any]:
             "Login timed out." if timed_out else "The login window closed without a Douyin session.",
             "Run `login` again and have the user sign in before closing the window.",
         )
+    if not timed_out:
+        save_usage(challenged_at=None)
     return {"profile_dir": str(PROFILE_DIR), **state}
 
 
@@ -1984,6 +2069,11 @@ class ProfileBrowser:
             self.listing.detach()
             self.listing = None
 
+    def challenge_resolved(self) -> None:
+        """The user cleared the challenge in the open window, or closed the window when done."""
+        self.challenge_until = None
+        save_usage(challenged_at=None)
+
     async def close(self) -> None:
         self.forget()
         if self.ctx and self.options and self.options[0] and self.ctx.pages:
@@ -1995,31 +2085,42 @@ class ProfileBrowser:
 
     async def run(self, args: argparse.Namespace) -> dict:
         options = (args.headed, args.proxy)
-        if self.ctx and (options != self.options or not self.ctx.pages or self.token != await _session_token(self.ctx)):
-            await self.close()
-        reusing = self.ctx is not None
-        if not reusing:
-            self.ctx = await self.stack.enter_async_context(profile_context(headless=not args.headed, proxy=args.proxy))
-            self.token = await _session_token(self.ctx)
-            self.options = options
         try:
+            if self.ctx and self.challenge_until:
+                if self.ctx.pages:
+                    await check_access(self.ctx.pages[0])
+                self.challenge_resolved()
+            if self.ctx and (options != self.options or not self.ctx.pages or self.token != await _session_token(self.ctx)):
+                await self.close()
+            reusing = self.ctx is not None
+            if not reusing:
+                if until := reads_paused_until():
+                    err = verification_required()
+                    err.message = f"Douyin recently asked for Verification. Reads are paused until {until}, or until `login` completes."
+                    raise err
+                self.ctx = await self.stack.enter_async_context(profile_context(headless=not args.headed, proxy=args.proxy))
+                self.token = await _session_token(self.ctx)
+                self.options = options
             if reusing:
                 page = self.ctx.pages[0]
                 await check_access(page)
                 if self.listing and self.listing.matches(page, self.listing.command):
                     await self.listing.batches.check_prefetch(page)
-                self.challenge_until = None
             if args.command not in ACCOUNT_TABS:
                 self.forget()
             if args.headed:
                 await asyncio.sleep(0.25)
             return await COMMANDS[args.command](args, self)
         except CliError as err:
+            if err.code in {"BUDGET_REACHED", "TOO_MANY_PAGES"}:
+                raise  # nothing was loaded, so the current list is still good
             self.forget()
             if err.code == "VERIFICATION_REQUIRED":
+                if self.ctx:  # a fresh challenge, not a reminder of the last one
+                    save_usage(challenged_at=time.time())
                 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
                     err.hint = "Stop here. Verification needs a visible screen. QR Login cannot resolve a read challenge."
-                elif args.headed:
+                elif self.ctx and self.options and self.options[0]:
                     self.challenge_until = self.challenge_until or asyncio.get_running_loop().time() + LOGIN_TIMEOUT_S
                     err.hint = "Complete Verification in the open window within 15 minutes, then issue a new command."
                     raise
@@ -2088,6 +2189,8 @@ class AccountPage:
         if last > 1 and self.open_folder is None:
             await stream.collect(self.page, 1)
             if stream.needs_more(last, None):
+                await wait_turn(BATCH_GAP_S)
+                record_load()
                 card = self.page.locator('ul[data-e2e="scroll-list"] > li:visible').nth(index)
                 try:
                     await card.get_by_text(folder["name"], exact=True).click(timeout=DETAIL_WAIT_S * 1000)
@@ -2123,8 +2226,18 @@ async def cmd_list(args: argparse.Namespace, browser: ProfileBrowser) -> dict[st
     current = browser.listing
     folder_id = getattr(args, "folder", None)
     command = "folders" if getattr(args, "folders", False) or folder_id else args.command
-    if args.refresh or not current or not current.matches(page, command) or current.needs_folder_index(folder_id, args.page[1]):
+    last = args.page[1]
+    fresh = args.refresh or not current or not current.matches(page, command) or current.needs_folder_index(folder_id, last)
+    loaded = None if fresh else current.folder_posts.get(folder_id) if folder_id else current.batches
+    own_posts = args.command == "posts"
+    if not loaded or loaded.needs_more(last, None):
+        check_new_batches(last - (len(loaded.pages) if loaded else 0))
+        if not own_posts:
+            check_budget()
+    if fresh:
         browser.forget()
+        await wait_turn(PAGE_GAP_S)
+        record_load(counted=not own_posts)
         browser.listing = current = AccountPage(page, command, headed=args.headed)
         await page.goto(current.url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
     if command == "folders" and not folder_id:
@@ -2157,6 +2270,7 @@ async def cmd_read(args: argparse.Namespace, browser: ProfileBrowser) -> dict[st
 async def cmd_comments(args: argparse.Namespace, browser: ProfileBrowser) -> dict[str, Any]:
     url, post_id = resolve_target(args.target)
     limit = None if args.limit is None else max(1, min(args.limit, MAX_COMMENTS))
+    check_new_batches(args.page[1])
     _, comments, _ = await fetch_post(url, post_id, comments=limit, selection=args.page, ctx=browser.ctx)
     return comments or parse_comments([], post_id or "", limit)
 
@@ -2344,6 +2458,8 @@ async def serve(listener: Any) -> None:
                 conn = await asyncio.wait_for(queue.get(), timeout=min(1, deadline - loop.time()))
             except TimeoutError:
                 if browser.ctx and not browser.ctx.pages:
+                    if browser.challenge_until:
+                        browser.challenge_resolved()
                     return
                 continue
             with conn:

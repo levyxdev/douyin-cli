@@ -78,6 +78,63 @@ def test_verification_returns_without_replaying_and_releases_browser(cli, tmp_pa
     assert events.read_text().count("like") == 1
 
 
+def test_verification_pauses_reads_until_the_user_completes_login(cli, tmp_path):
+    events = tmp_path / "events"
+    (tmp_path / "challenge").touch()
+    assert cli("likes")["error"]["code"] == "VERIFICATION_REQUIRED"
+    (tmp_path / "challenge").unlink()
+    paused = cli("status")["data"]["reads_paused_until"]
+    out = cli("favorites")
+    assert out["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert paused in out["error"]["message"]
+    assert cli("status")["data"]["reads_paused_until"] == paused  # a refused read does not extend the pause
+    assert cli("login", "--qr")["ok"]  # QR Login cannot resolve a read challenge
+    assert cli("favorites")["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert "favorite_collection" not in events.read_text()
+
+    usage = tmp_path / ".config/douyin-cli/usage.json"
+    state = json.loads(usage.read_text())
+    usage.write_text(json.dumps({**state, "challenged_at": state["challenged_at"] - 1801}))
+    assert cli("status")["data"]["reads_paused_until"] is None
+    assert cli("favorites")["ok"]
+
+
+@pytest.mark.parametrize("following", [["--headed", "likes"], ["likes"]])
+def test_open_challenge_window_survives_until_solved_then_reads_resume(cli, tmp_path, following):
+    events = tmp_path / "events"
+    (tmp_path / "challenge").touch()
+    assert cli("--headed", "likes")["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert cli(*following)["error"]["code"] == "VERIFICATION_REQUIRED"
+    assert "close" not in events.read_text()
+    (tmp_path / "challenge").unlink()
+    assert cli(*following)["ok"]
+    assert cli("status")["data"]["reads_paused_until"] is None
+
+
+def test_closing_the_challenge_window_resumes_reads(cli, tmp_path):
+    (tmp_path / "challenge").touch()
+    assert cli("--headed", "likes")["error"]["code"] == "VERIFICATION_REQUIRED"
+    (tmp_path / "challenge").unlink()
+    (tmp_path / "manual").touch()
+    wait_for(lambda: "close" in (tmp_path / "events").read_text())
+    assert cli("likes")["ok"]
+
+
+def test_completing_window_login_resumes_reads(cli, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    events = tmp_path / "events"
+    (tmp_path / "challenge").touch()
+    assert cli("likes")["error"]["code"] == "VERIFICATION_REQUIRED"
+    (tmp_path / "challenge").unlink()
+    with ThreadPoolExecutor() as pool:
+        login = pool.submit(cli, "login", "--timeout", "8")
+        wait_for(lambda: "login" in events.read_text())
+        (tmp_path / "manual").touch()  # the user closes the window
+        assert login.result()["ok"]
+    assert cli("likes")["ok"]
+
+
 def test_owner_crash_does_not_replay(cli, tmp_path):
     crash = tmp_path / "crash"
     crash.touch()

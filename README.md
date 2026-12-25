@@ -15,6 +15,10 @@ Designed for AI coding agents (**Claude Code**, **Codex**, **Antigravity**, and 
 - **Zero-install execution**: PEP 723 inline metadata with `uv run`.
 - **Strictly read-only**: no liking, commenting, following, posting, or messaging.
 
+## Account risk
+
+douyin-cli reads with your own signed-in account. Automated reads may break [Douyin's rules](https://www.douyin.com/rule/policy) and could get the account restricted. The CLI spaces out its reads, limits them to 1,000 page and batch loads in 24 hours (your own `posts` don't count), and pauses after a verification challenge. These numbers are guesses, because Douyin publishes no thresholds. They reduce the volume but don't remove the risk ([why](docs/adr/0006-pace-reads-and-pause-after-verification.md)).
+
 ## Install as an Agent Skill
 
 ```bash
